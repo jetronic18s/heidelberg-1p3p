@@ -108,6 +108,8 @@ Config::Config()
     ,_telnetEnabled(false)
     ,_hostname("heidelberg-1p3p")
     ,_ntpServer(DEFAULT_NTP_SERVER)
+    ,_wallboxModel(WALLBOX_HEIDELBERG)
+    ,_ablDeviceId(1)
 {}
 
 void Config::begin()
@@ -152,6 +154,10 @@ void Config::begin()
     _telnetEnabled = readBool("telnetEnabled", _telnetEnabled);
 
     _ntpServer = readString("ntpServer", _ntpServer);
+    const uint32_t model = readUInt32("wbModel", _wallboxModel);
+    if (isWallboxModelValid(model)) _wallboxModel = model;
+    const uint32_t ablId = readUInt32("ablId", _ablDeviceId);
+    if (isAblDeviceIdValid(ablId)) _ablDeviceId = ablId;
     if (_ntpServer.empty() || !isNtpServerValid(_ntpServer)) _ntpServer = DEFAULT_NTP_SERVER;
 
     std::string storedHostname = readString("hostname", _hostname);
@@ -503,6 +509,42 @@ bool Config::setHostname(const std::string &value){
     if (_hostname == sanitized) return true;
     if (!writeString("hostname", sanitized)) return false;
     _hostname = sanitized;
+    return true;
+}
+
+bool Config::isWallboxModelValid(uint32_t value){
+    return value == WALLBOX_HEIDELBERG || value == WALLBOX_ABL_EMH1;
+}
+
+uint32_t Config::getWallboxModel(){
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _wallboxModel;
+}
+
+bool Config::setWallboxModel(uint32_t value){
+    if (!isWallboxModelValid(value)) return false;
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_wallboxModel == value) return true;
+    if (!writeUInt32("wbModel", value)) return false;
+    _wallboxModel = value;
+    return true;
+}
+
+bool Config::isAblDeviceIdValid(uint32_t value){
+    return value >= 1 && value <= 16;
+}
+
+uint32_t Config::getAblDeviceId(){
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _ablDeviceId;
+}
+
+bool Config::setAblDeviceId(uint32_t value){
+    if (!isAblDeviceIdValid(value)) return false;
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_ablDeviceId == value) return true;
+    if (!writeUInt32("ablId", value)) return false;
+    _ablDeviceId = value;
     return true;
 }
 

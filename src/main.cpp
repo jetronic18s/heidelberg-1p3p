@@ -3,6 +3,7 @@
 #include "cycle_counter.h"
 #include "event_log.h"
 #include "time_sync.h"
+#include "abl_emh1.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -14,6 +15,7 @@ static const char *TAG = "Main";
 
 Config config;
 PhaseSwitch phaseSwitch;
+AblEmh1 ablEmh1;
 static volatile bool s_sta_connected_or_got_ip = false;
 static bool s_sta_ever_connected = false;
 static bool s_modbus_started = false;
@@ -237,13 +239,27 @@ static void main_task(void *pvParameters)
 
     timeSyncStart(config.getNtpServer());
 
+    // The model is read once: changing it takes effect after a restart.
+    const bool ablMode = config.getWallboxModel() == Config::WALLBOX_ABL_EMH1;
+    auto startWallbox = [&]() {
+        if (ablMode) {
+            // docs/abl-emh1-design.md: the Heidelberg master and its Modbus
+            // TCP bridge are not started, so PhaseSwitch::loop() returns early
+            // and switches nothing; AblEmh1 drives the 3p relay (K1).
+            ablEmh1.begin((uint8_t)config.getAblDeviceId(), config.getSwitchDelay());
+        } else {
+            phaseSwitch.beginModbus();
+        }
+    };
+
     if (shouldStartModbusNow(config)) {
         ESP_LOGI(TAG, "modbus start");
-        phaseSwitch.beginModbus();
+        startWallbox();
         s_modbus_started = true;
     }
 
     setupPages(&phaseSwitch, &config);
+    if (ablMode) pagesSetAbl(&ablEmh1);
     ESP_LOGI(TAG, "Setup finished. Starting main loop.");
 
     while (1) {
@@ -317,7 +333,7 @@ static void main_task(void *pvParameters)
 
         if (!s_modbus_started && shouldStartModbusNow(config)) {
             ESP_LOGI(TAG, "starting modbus after network ready");
-            phaseSwitch.beginModbus();
+            startWallbox();
             s_modbus_started = true;
         }
 

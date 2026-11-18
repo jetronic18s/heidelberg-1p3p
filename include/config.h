@@ -55,6 +55,8 @@
             bool _telnetEnabled;
             std::string _hostname;
             std::string _ntpServer;
+            uint32_t _wallboxModel;
+            uint32_t _ablDeviceId;
             bool readBool(const char *key, bool defaultValue);
             bool tryReadBool(const char *key, bool *outValue);
             uint32_t readUInt32(const char *key, uint32_t defaultValue);
@@ -105,6 +107,16 @@
             bool setHostname(const std::string &value);
             std::string getNtpServer();
             bool setNtpServer(const std::string &value);
+            // Wallbox model, read once at boot: changing it needs a restart.
+            static constexpr uint32_t WALLBOX_HEIDELBERG = 0;
+            static constexpr uint32_t WALLBOX_ABL_EMH1 = 1;
+            static bool isWallboxModelValid(uint32_t value);
+            uint32_t getWallboxModel();
+            bool setWallboxModel(uint32_t value);
+            // Modbus device ID of an ABL eMH1 (1-16, default 1).
+            static bool isAblDeviceIdValid(uint32_t value);
+            uint32_t getAblDeviceId();
+            bool setAblDeviceId(uint32_t value);
             static bool isHostnameValid(const std::string &value);
             static bool isNtpServerValid(const std::string &value);
             // The contactors need time to open; longer than 10 min is a typo.

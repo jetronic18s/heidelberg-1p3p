@@ -27,6 +27,12 @@
 static bool s_wifi_scan_requested = false;
 static PhaseSwitch *s_phase_switch = nullptr;
 static Config *s_config = nullptr;
+static AblEmh1 *s_abl = nullptr;  // set in ABL eMH1 mode
+
+void pagesSetAbl(AblEmh1 *abl)
+{
+  s_abl = abl;
+}
 static httpd_handle_t s_server = nullptr;
 static esp_timer_handle_t s_restart_timer = nullptr;
 
@@ -219,7 +225,11 @@ static void scheduleRestart(uint64_t delayUs)
         esp_restart();
       }
       // Let the phase switch stop charging and restart; force it if that hangs.
-      s_phase_switch->requestRestart();
+      if (s_abl) {
+        s_abl->requestRestart();
+      } else {
+        s_phase_switch->requestRestart();
+      }
       esp_timer_create_args_t fallbackArgs = {};
       fallbackArgs.callback = [](void *) { eventLogLockForRestart(); esp_restart(); };
       fallbackArgs.name = "restart_fallback";
@@ -388,12 +398,20 @@ static esp_err_t handleRootGet(httpd_req_t *req)
   }
 
   std::string body;
+  if (s_abl) {
+    const std::string state = s_abl->switchText();
+    sendResponseHeader(body, state.c_str());
+    if (state.find("Running") != std::string::npos) {
+      sendPostButton(body, state[0] == '3' ? "Switch to 1P" : "Switch to 3P", state[0] == '3' ? "/1p" : "/3p");
+    }
+  } else {
   sendResponseHeader(body, s_phase_switch->getState().c_str());
   if (s_phase_switch->canSwitchTo1P()) {
     sendPostButton(body, "Switch to 1P", "/1p");
   }
   if (s_phase_switch->canSwitchTo3P()) {
     sendPostButton(body, "Switch to 3P", "/3p");
+  }
   }
   sendButton(body, "Status", "/status");
   sendButton(body, "Config", "/config");
@@ -431,6 +449,31 @@ static esp_err_t handleStatusGet(httpd_req_t *req)
   sendResponseHeader(body, "Status");
   body += "<table>";
 
+  if (s_abl) {
+    sendTableSection(body, "Wallbox model");
+    sendTableRow(body, "Model", "ABL eMH1 (experimental, wiring variant B: contactor K1 on L2/L3)");
+    sendTableSection(body, "Phase switch");
+    sendTableRow(body, "State", s_abl->switchText());
+    sendTableRow(body, "Safety Fault", s_abl->faultText());
+    sendTableRow(body, "Contactor", s_abl->contactorText());
+    sendTableRow(body, "Contactor cycles", cycleCounterText());
+    sendTableSection(body, "evcc (Modbus ASCII over TCP, port 502)");
+    sendTableRow(body, "evcc", s_abl->bridgeText());
+    sendTableRow(body, "evcc watchdog", s_abl->evccWatchdogText());
+    sendTableRow(body, "Bridge Messages", s_abl->bridgeMessages());
+    sendTableRow(body, "Bridge unanswered", s_abl->bridgeErrors());
+    sendTableSection(body, "Wallbox (RS485, Modbus ASCII)");
+    sendTableRow(body, "Wallbox", s_abl->statusText());
+    sendTableRow(body, "Wallbox info", s_abl->infoText());
+    sendTableRow(body, "Messages", s_abl->messages());
+    sendTableRow(body, "Errors", s_abl->errors());
+    sendTableSection(body, "Wallbox values");
+    sendTableRow(body, "State", s_abl->stateText());
+    sendTableRow(body, "Currents", s_abl->currentsText());
+    sendTableRow(body, "Icmax", s_abl->icmaxText());
+    sendTableRow(body, "Control pilot", s_abl->cpText());
+    sendTableRow(body, "System flags", s_abl->flagsText());
+  } else {
   sendTableSection(body, "Phase switch");
   sendTableRow(body, "State", s_phase_switch->getState());
   if (s_phase_switch->getSafetyFaultCode() == 0) {
@@ -482,6 +525,7 @@ static esp_err_t handleStatusGet(httpd_req_t *req)
   sendTableRow(body, "Maximal current command (A)", s_phase_switch->getHoldingRegister(261) * 0.1f);
   sendTableRow(body, "Remote lock", s_phase_switch->getHoldingRegister(259) == 0 ? "locked" : "unlocked");
   sendTableRow(body, "Standby Function Control", s_phase_switch->getHoldingRegister(258) == 0 ? "enabled" : "disabled");
+  }
 
   sendTableSection(body, "Network");
 #ifdef BOARD_DINGTIAN
@@ -591,7 +635,23 @@ static esp_err_t handleConfigGet(httpd_req_t *req)
   if (ipInvalid) {
     body += "<p class=\"e\">Ungueltige statische IP-Konfiguration (IP, Gateway, Netmask und optional DNS muessen gueltige IPv4-Adressen sein).</p>";
   }
+  if (err == "model") {
+    body += "<p class=\"e\">Ungueltiges Wallbox-Modell oder ABL-Geraete-ID (1-16).</p>";
+  }
   body += "<form method=\"post\"><table>";
+  {
+    const uint32_t model = s_config->getWallboxModel();
+    appendf(body, "<tr><td><label for=\"wbmodel\">Wallbox model</label></td><td><select id=\"wbmodel\" name=\"wbmodel\">"
+                  "<option value=\"heidelberg\"%s>Heidelberg Energy Control</option>"
+                  "<option value=\"abl\"%s>ABL eMH1 (experimental)</option></select>",
+            model == Config::WALLBOX_HEIDELBERG ? " selected" : "", model == Config::WALLBOX_ABL_EMH1 ? " selected" : "");
+    const bool active = (s_abl != nullptr) == (model == Config::WALLBOX_ABL_EMH1);
+    body += active ? "<span style=\"margin-left:0.6em;font-size:0.9em;opacity:0.8;\">wirkt nach einem Neustart</span>"
+                   : "<span class=\"e\" style=\"margin-left:0.6em;\">noch nicht aktiv: Neustart noetig</span>";
+    body += "</td></tr>";
+    appendf(body, "<tr><td><label for=\"ablid\">ABL device ID</label></td><td><input type=\"number\" min=\"1\" max=\"16\" id=\"ablid\" name=\"ablid\" value=\"%lu\"></td></tr>",
+            (unsigned long)s_config->getAblDeviceId());
+  }
   appendf(body, "<tr><td><label for=\"sd\">Phase switch delay (ms)</label></td><td><input type=\"number\" min=\"%lu\" max=\"%lu\" id=\"sd\" name=\"sd\" value=\"%lu\">", (unsigned long)Config::MIN_SWITCH_DELAY_MS, (unsigned long)Config::MAX_SWITCH_DELAY_MS, (unsigned long)s_config->getSwitchDelay());
   if (sdInvalid) {
     body += "<span class=\"e\" style=\"margin-left:0.6em;\">Ungueltige Verzoegerung (1000-600000 ms)</span>";
@@ -670,6 +730,32 @@ static esp_err_t handleConfigPost(httpd_req_t *req)
     delay = (uint32_t)value;
   }
 
+  const bool hasModel = hasParam(params, "wbmodel");
+  const std::string modelText = findParam(params, "wbmodel");
+  uint32_t model = Config::WALLBOX_HEIDELBERG;
+  if (hasModel) {
+    if (modelText == "heidelberg") {
+      model = Config::WALLBOX_HEIDELBERG;
+    } else if (modelText == "abl") {
+      model = Config::WALLBOX_ABL_EMH1;
+    } else {
+      redirect(req, "/config?err=model");
+      return ESP_OK;
+    }
+  }
+  const bool hasAblId = hasParam(params, "ablid");
+  uint32_t ablId = 1;
+  if (hasAblId) {
+    const std::string text = findParam(params, "ablid");
+    char *end = nullptr;
+    const unsigned long value = strtoul(text.c_str(), &end, 10);
+    if (text.empty() || text.size() > 2 || text[0] == '-' || *end != '\0' || !Config::isAblDeviceIdValid((uint32_t)value)) {
+      redirect(req, "/config?err=model");
+      return ESP_OK;
+    }
+    ablId = (uint32_t)value;
+  }
+
   const bool hasHostname = hasParam(params, "hostname");
   const std::string hostname = findParam(params, "hostname");
   if (hasHostname && !Config::isHostnameValid(hostname)) {
@@ -728,9 +814,12 @@ static esp_err_t handleConfigPost(httpd_req_t *req)
 
   // all checks passed: apply; a failed save keeps the old value
   bool saved = true;
+  if (hasModel) saved &= s_config->setWallboxModel(model);
+  if (hasAblId) saved &= s_config->setAblDeviceId(ablId);
   if (hasDelay) {
     saved &= s_config->setSwitchDelay(delay);
     s_phase_switch->setSwitchDelay(s_config->getSwitchDelay());
+    if (s_abl) s_abl->setSwitchDelay(s_config->getSwitchDelay());
     dbgln("[webserver] saved switch delay");
   }
   if (hasHostname) {
@@ -787,7 +876,11 @@ static esp_err_t handleConfigPost(httpd_req_t *req)
 static esp_err_t handle1pPost(httpd_req_t *req)
 {
   dbgln("[webserver] POST /1p");
-  s_phase_switch->switchTo1P();
+  if (s_abl) {
+    s_abl->requestPhases(1, (uint8_t)SwitchSource::WebPage);
+  } else {
+    s_phase_switch->switchTo1P();
+  }
   redirect(req, "/");
   return ESP_OK;
 }
@@ -795,7 +888,11 @@ static esp_err_t handle1pPost(httpd_req_t *req)
 static esp_err_t handle3pPost(httpd_req_t *req)
 {
   dbgln("[webserver] POST /3p");
-  s_phase_switch->switchTo3P();
+  if (s_abl) {
+    s_abl->requestPhases(3, (uint8_t)SwitchSource::WebPage);
+  } else {
+    s_phase_switch->switchTo3P();
+  }
   redirect(req, "/");
   return ESP_OK;
 }

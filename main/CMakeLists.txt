@@ -4,6 +4,7 @@ set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${GENERATED_DIR}")
 
 set(MAIN_SRCS
+    "${SRC_DIR}/abl_emh1.cpp"
     "${SRC_DIR}/config.cpp"
     "${SRC_DIR}/crash_info.cpp"
     "${SRC_DIR}/cycle_counter.cpp"
