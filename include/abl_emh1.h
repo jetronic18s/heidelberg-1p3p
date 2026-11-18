@@ -38,6 +38,7 @@
             std::string infoText();
             std::string stateText();
             std::string currentsText();
+            std::string powerText();       // estimated, 230 V per phase
             std::string icmaxText();
             std::string cpText();
             std::string flagsText();

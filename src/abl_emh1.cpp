@@ -404,6 +404,26 @@ std::string AblEmh1::currentsText()
   return "L1 " + amps(l1) + " A, L2 " + amps(l2) + " A, L3 " + amps(l3) + " A";
 }
 
+// The eMH1 measures currents only, no voltages and no energy: the power is
+// estimated with 230 V per phase.
+std::string AblEmh1::powerText()
+{
+  Block st;
+  if (!block(B_STATUS, st)) return "unknown";
+  float amps = 0;
+  int known = 0;
+  for (int i = 4; i <= 8; i += 2) {
+    const uint16_t v = word(st.data + i);
+    if (v == 0x03E8) continue;  // no phase current meter
+    amps += v / 10.0f;
+    known++;
+  }
+  if (known == 0) return "n/a (no phase current meter)";
+  char text[64];
+  snprintf(text, sizeof(text), "approx. %.2f kW (currents x 230 V)", amps * 230.0f / 1000.0f);
+  return text;
+}
+
 std::string AblEmh1::icmaxText()
 {
   Block lim, st;

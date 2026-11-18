@@ -474,6 +474,7 @@ static esp_err_t handleStatusGet(httpd_req_t *req)
     sendTableSection(body, "Wallbox values");
     sendTableRow(body, "State", s_abl->stateText());
     sendTableRow(body, "Currents", s_abl->currentsText());
+    sendTableRow(body, "Power", s_abl->powerText());
     sendTableRow(body, "Icmax", s_abl->icmaxText());
     sendTableRow(body, "Control pilot", s_abl->cpText());
     sendTableRow(body, "System flags", s_abl->flagsText());
