@@ -225,7 +225,11 @@ static void scheduleRestart(uint64_t delayUs)
         esp_restart();
       }
       // Let the phase switch stop charging and restart; force it if that hangs.
-      if (s_abl) {
+      if (s_abl && !s_abl->started()) {
+        // ABL mode with Modbus off or no network yet: nothing to stop
+        eventLogLockForRestart();
+        esp_restart();
+      } else if (s_abl) {
         s_abl->requestRestart();
       } else {
         s_phase_switch->requestRestart();
@@ -937,7 +941,7 @@ static esp_err_t handleUpdateGet(httpd_req_t *req)
   sendResponseHeader(body, "Firmware Update");
   // status C2 or derating: the car is charging, the update interrupts it
   const uint16_t status = s_phase_switch ? s_phase_switch->getInputRegister(5) : 0;
-  const bool charging = status == 7 || status == 8;
+  const bool charging = s_abl ? s_abl->isCharging() : (status == 7 || status == 8);
   if (charging) body += "<p class=\"e\">The car is charging: the update restarts the board and interrupts charging briefly.</p>";
   body += "<form id=\"ota\"><input type=\"file\" id=\"file\" required/><p></p><button class=\"r\" type=\"submit\">Upload</button></form><p id=\"msg\"></p>";
   body += std::string("<script>var charging=") + (charging ? "true" : "false") + ";";

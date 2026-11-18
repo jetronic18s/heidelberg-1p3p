@@ -31,6 +31,7 @@
             std::string evccWatchdogText();
             std::string contactorText();
             std::string faultText();
+            bool isCharging();   // state C2/C3/C4 from the cache (update page)
 
             // Status page texts
             std::string statusText();
@@ -64,7 +65,8 @@
             void bridgeTask();
             void handleClient(int fd, uint32_t addr);
             // The answer line for one request line, empty for no answer.
-            std::string handleLine(const char *line, size_t length);
+            // valid: a well-formed frame for our device ID (feeds the evcc watchdog)
+            std::string handleLine(const char *line, size_t length, bool &valid);
             bool cachedRead(uint16_t reg, uint16_t count, uint8_t *data, size_t &length);
             bool cachedReadRaw(uint16_t reg, uint16_t count, uint8_t *data, size_t &length);
             // countResult false: a forwarded read of an unknown register, where
@@ -80,6 +82,8 @@
             void enterFault(uint16_t code, const char *text);
             bool writeReg(uint16_t reg, uint16_t value);
             bool chargingNow();   // from the cached status block
+            int icmaxShown();     // word 3 of 0x000F, -1 if not fresh
+            bool fixIcmaxOff(uint32_t now);  // re-write 03E8 if the box shows another value
             uint8_t outletState();
             bool feedbackOn();
             void setContactor(bool on);
@@ -146,6 +150,11 @@
             bool _stopE0Written = false;       // restart/fault: E0 only after the current is 0
             std::atomic<uint32_t> _icmaxRestores{0};
             bool _bootStopDone = false;        // switch task only
+            std::atomic<uint32_t> _lastCMs{0};  // status last seen in C (boxes without meter)
+            bool _e0Wanted = false;            // switch task: E0 set by a switch/fault/restart
+            uint32_t _e0SinceMs = 0;           // Locking: E0 seen since
+            uint32_t _lastFixMs = 0;           // rate limit for corrective writes
+            uint32_t _delayWriteFailSinceMs = 0;
     };
 
 #endif /* ABL_EMH1_H */
