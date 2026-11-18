@@ -158,15 +158,17 @@ void AblEmh1::task()
     if (nowMs() - lastStatus >= (switching ? 250 : POLL_INTERVAL_MS)) {
       lastStatus = nowMs();
       poll(B_STATUS);
-      if (due(B_LIMITS, 5000)) poll(B_LIMITS);
+      poll(B_LIMITS);  // every second: Icmax supervision (checkIcmax)
       if (due(B_CP, 5000)) poll(B_CP);
       if (due(B_FLAGS, 5000)) poll(B_FLAGS);
       if (due(B_FIRMWARE, 60000)) poll(B_FIRMWARE);
       if (due(B_MODBUS, 60000)) poll(B_MODBUS);
       if (due(B_SERIAL, 60000)) poll(B_SERIAL);
     }
+    if (!_bootStopDone) bootStop();
     switchStep();
     checkEvccWatchdog();
+    checkIcmax();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -339,9 +341,9 @@ std::string AblEmh1::statusText()
   if (_lastAnswerMs == 0) {
     snprintf(text, sizeof(text), "no answer yet, %u/%u errors (last minute)", (unsigned)errors, (unsigned)requests);
   } else {
-    snprintf(text, sizeof(text), "%s, last answer %.1f s ago, %u/%u errors (last minute), %u outages",
+    snprintf(text, sizeof(text), "%s, last answer %.1f s ago, %u/%u errors (last minute), %u outages, Icmax restored %u times",
              _silent ? "NOT ANSWERING" : "ok", (nowMs() - _lastAnswerMs) / 1000.0f, (unsigned)errors,
-             (unsigned)requests, (unsigned)_outages);
+             (unsigned)requests, (unsigned)_outages, (unsigned)_icmaxRestores.load());
   }
   return text;
 }
@@ -730,6 +732,8 @@ static constexpr uint32_t FEEDBACK_TIMEOUT_MS = 5000;
 static constexpr uint32_t MISMATCH_FAULT_MS = 3000;
 static constexpr uint32_t RELEASE_TIMEOUT_MS = 10000;
 static constexpr uint32_t RESTART_STOP_TIMEOUT_MS = 10000;
+// measured with a car: the current is 0 2-4 s after Icmax 03E8
+static constexpr uint32_t FAULT_STOP_WAIT_MS = 5000;
 
 void AblEmh1::requestPhases(uint8_t phases, uint8_t source)
 {
@@ -783,7 +787,9 @@ bool AblEmh1::chargingNow()
   if (state == 0xC2 || state == 0xC3 || state == 0xC4) return true;
   for (int i = 0; i < 3; i++) {
     const uint16_t v = word(st.data + 4 + 2 * i);
-    if (v != 0x03E8 && v >= 10) return true;  // 1.0 A
+    // measured: after a stop the box shows 0.1 A, also on unused phases, so
+    // "no current" is up to 0.5 A
+    if (v != 0x03E8 && v > 5) return true;
   }
   return false;
 }
@@ -794,8 +800,11 @@ void AblEmh1::enterFault(uint16_t code, const char *text)
   snprintf(_faultText, sizeof(_faultText), "%s", text);
   _faultCode = code;
   _sw = Sw::Fault;
+  _stepSinceMs = nowMs();
+  _stopE0Written = false;
+  // E0 under load would break the current with the box's contactor (measured
+  // with a car): stop with 03E8 first, E0 follows in the Fault step
   writeReg(0x0014, 0x03E8);
-  writeReg(0x0005, 0xE0E0);
   eventLog(EventType::SafetyFault, 0, 0, 0, code);
 }
 
@@ -832,8 +841,8 @@ void AblEmh1::switchStep()
     ESP_LOGI(TAG, "restart requested: stopping charging first");
     _sw = Sw::Restarting;
     _stepSinceMs = now;
-    writeReg(0x0014, 0x03E8);
-    writeReg(0x0005, 0xE0E0);
+    _stopE0Written = false;
+    writeReg(0x0014, 0x03E8);  // E0 only once the current is 0, see Restarting
     return;
   }
   switch (sw) {
@@ -918,9 +927,17 @@ void AblEmh1::switchStep()
       return;
     }
     case Sw::Fault:
+      // the car gets up to 5 s to stop after 03E8, then E0 regardless
+      if (!_stopE0Written && (!chargingNow() || now - _stepSinceMs > FAULT_STOP_WAIT_MS)) {
+        _stopE0Written = writeReg(0x0005, 0xE0E0);
+      }
       return;
     case Sw::Restarting:
-      if ((!chargingNow() && outletState() == 0xE0) || now - _stepSinceMs > RESTART_STOP_TIMEOUT_MS) {
+      if (!_stopE0Written && !chargingNow()) {
+        _stopE0Written = writeReg(0x0005, 0xE0E0);
+        if (_stopE0Written) poll(B_STATUS);
+      }
+      if ((_stopE0Written && outletState() == 0xE0) || now - _stepSinceMs > RESTART_STOP_TIMEOUT_MS) {
         ESP_LOGI(TAG, "restarting");
         eventLogLockForRestart();
         esp_restart();
@@ -986,6 +1003,9 @@ void AblEmh1::checkEvccWatchdog()
     if (!writeReg(0x0014, 0x03E8)) return;  // try again in the next step
     _evccTimedOut = true;
     _evccTimedOutAtMs = now;
+    // evcc decides the current again when it is back: forget the old one, so
+    // that checkIcmax() does not bring it back on its own
+    _evccIcmaxKnown = false;
     _evccTimeouts++;
     ESP_LOGW(TAG, "evcc silent for %u s: Icmax off", (unsigned)(_evccTimeoutMs / 1000));
     eventLog(EventType::EvccTimeout, 0, 0, 0, 0);
@@ -1004,4 +1024,58 @@ std::string AblEmh1::evccWatchdogText()
   snprintf(text, sizeof(text), "Icmax off after %u s without a request, %u timeouts since power-on%s",
            (unsigned)(_evccTimeoutMs / 1000), (unsigned)_evccTimeouts.load(), _evccTimedOut ? ", ACTIVE" : "");
   return text;
+}
+
+// ---------------------------------------------------------------- Icmax supervision
+
+// After a restart of its own (e.g. a short power cut) the box is back on its
+// default Icmax (16 A on the test box) and a connected car charges with it
+// at once (measured). So the Icmax the box shows is compared every second
+// with what it should be, and written again on a difference.
+void AblEmh1::checkIcmax()
+{
+  if (_sw != Sw::Running) return;  // a switch, fault or restart sets Icmax itself
+  uint16_t expected;
+  if (_evccTimedOut) {
+    expected = 0x03E8;
+  } else if (_evccIcmaxKnown) {
+    expected = _evccIcmax;
+  } else {
+    return;  // evcc has not set a current since the boot yet; the watchdog covers it
+  }
+  uint16_t shown;
+  {
+    std::lock_guard<std::mutex> lock(_dataMutex);
+    const Block &lim = _blocks[B_LIMITS];
+    if (lim.atMs == 0 || nowMs() - lim.atMs > CACHE_MAX_AGE_MS) return;
+    shown = word(lim.data + 6);
+  }
+  if (shown == expected) return;
+  ESP_LOGW(TAG, "wallbox shows Icmax 0x%04X instead of 0x%04X (restarted?): writing it again", shown, expected);
+  if (writeReg(0x0014, expected)) {
+    _icmaxRestores++;
+    poll(B_LIMITS);
+    poll(B_STATUS);
+  }
+}
+
+// After the ESP32 boots it does not know evcc's current yet, and after a
+// power cut of the whole control box the wallbox is back on its 16 A default.
+// So Icmax 03E8 (no current) is set as soon as the box answers, unless evcc
+// has written a current already; evcc sets its current within one cycle.
+void AblEmh1::bootStop()
+{
+  if (_evccIcmaxKnown) {
+    _bootStopDone = true;
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(_dataMutex);
+    if (_blocks[B_STATUS].atMs == 0) return;  // the box has not answered yet
+  }
+  if (writeReg(0x0014, 0x03E8)) {
+    ESP_LOGI(TAG, "boot: Icmax off until evcc sets a current");
+    _bootStopDone = true;
+    poll(B_LIMITS);
+  }
 }

@@ -74,6 +74,8 @@
             void task();
             void switchStep();
             void checkEvccWatchdog();
+            void checkIcmax();
+            void bootStop();
             void startSwitch();
             void enterFault(uint16_t code, const char *text);
             bool writeReg(uint16_t reg, uint16_t value);
@@ -141,6 +143,9 @@
             bool _evccTimedOut = false;        // switch task only
             uint32_t _evccTimedOutAtMs = 0;
             std::atomic<uint32_t> _evccTimeouts{0};
+            bool _stopE0Written = false;       // restart/fault: E0 only after the current is 0
+            std::atomic<uint32_t> _icmaxRestores{0};
+            bool _bootStopDone = false;        // switch task only
     };
 
 #endif /* ABL_EMH1_H */
