@@ -563,6 +563,7 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
       return frameText(raw, 6);
     }
     if (reg == 0x0014 && value >= 50 && value <= 0x03E8) {
+      _evccIcmaxAtMs = nowMs();
       _evccIcmax = value;
       _evccIcmaxKnown = true;
       // held while switching or in a fault, applied at the end of a switch
@@ -606,6 +607,7 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
       poll(B_LIMITS);
       poll(B_STATUS);
     }
+    if (reg == 0x0014) _evccIcmaxAtMs = nowMs();
   }
   return frameText(answer, answerLength);
 }
@@ -763,6 +765,12 @@ static constexpr uint32_t NO_METER_STOP_WAIT_MS = 5000;
 // after E0 is confirmed, before K1 switches: the box's contactor has opened
 static constexpr uint32_t E0_SETTLE_MS = 1000;
 static constexpr uint32_t FIX_INTERVAL_MS = 1000;
+// the box takes E0 a moment after acknowledging it (a status read right after
+// the write still shows A1, measured): no "E0 lost" correction before this
+static constexpr uint32_t E0_RESTORE_DELAY_MS = 3000;
+// after evcc wrote Icmax: the bridge forwards it and reads 0x000F again,
+// meanwhile the cache still shows the old value - no correction before this
+static constexpr uint32_t EVCC_WRITE_GRACE_MS = 2000;
 
 void AblEmh1::requestPhases(uint8_t phases, uint8_t source)
 {
@@ -796,6 +804,15 @@ bool AblEmh1::writeReg(uint16_t reg, uint16_t value)
   }
   ESP_LOGW(TAG, "write 0x%04X = 0x%04X failed", reg, value);
   return false;
+}
+
+// E0E0 for a switch, fault or restart; the supervision keeps it from then on
+bool AblEmh1::writeE0(uint32_t now)
+{
+  if (!writeReg(0x0005, 0xE0E0)) return false;
+  _e0Wanted = true;
+  _e0WrittenMs = now;
+  return true;
 }
 
 uint8_t AblEmh1::outletState()
@@ -935,8 +952,7 @@ void AblEmh1::switchStep()
         _zeroSinceMs = 0;
       } else if (!chargingNow()) {
         if (_zeroSinceMs == 0) _zeroSinceMs = now;
-        if (now - _zeroSinceMs >= ZERO_CONFIRM_MS && writeReg(0x0005, 0xE0E0)) {
-          _e0Wanted = true;
+        if (now - _zeroSinceMs >= ZERO_CONFIRM_MS && writeE0(now)) {
           poll(B_STATUS);
           _sw = Sw::Locking;
           _stepSinceMs = now;
@@ -1019,18 +1035,14 @@ void AblEmh1::switchStep()
       // then up to 5 s for the car to stop, then E0
       if (fixIcmaxOff(now) && !_stopE0Written
           && (!chargingNow() || now - _stepSinceMs > FAULT_STOP_WAIT_MS)) {
-        _stopE0Written = writeReg(0x0005, 0xE0E0);
-        if (_stopE0Written) _e0Wanted = true;
+        _stopE0Written = writeE0(now);
       }
       return;
     case Sw::Restarting: {
       const bool off = fixIcmaxOff(now);
       if (off && !_stopE0Written && !chargingNow()) {
-        _stopE0Written = writeReg(0x0005, 0xE0E0);
-        if (_stopE0Written) {
-          _e0Wanted = true;
-          poll(B_STATUS);
-        }
+        _stopE0Written = writeE0(now);
+        if (_stopE0Written) poll(B_STATUS);
       }
       if (_stopE0Written && outletState() == 0xE0) {
         ESP_LOGI(TAG, "restarting");
@@ -1042,7 +1054,7 @@ void AblEmh1::switchStep()
         // box's contactor (E0) than with K1 (the relay drops at the restart)
         if (!_stopE0Written && (_phases == 3 || chargingNow())) {
           ESP_LOGW(TAG, "restart: car still charging, E0 before the restart");
-          _stopE0Written = writeReg(0x0005, 0xE0E0);
+          _stopE0Written = writeE0(now);
           if (_stopE0Written) {
             poll(B_STATUS);
             return;  // next step restarts once E0 shows, or after 2 s
@@ -1156,12 +1168,24 @@ void AblEmh1::checkIcmax()
     // which brings it back to its 16 A default and A1
     if (!fixIcmaxOff(now)) return;
     const uint8_t state = outletState();
-    if (_e0Wanted && state != 0 && state != 0xE0 && !chargingNow() && now - _lastFixMs >= FIX_INTERVAL_MS) {
+    if (_e0Wanted && state != 0 && state != 0xE0 && !chargingNow() && now - _lastFixMs >= FIX_INTERVAL_MS
+        && now - _e0WrittenMs >= E0_RESTORE_DELAY_MS) {
       _lastFixMs = now;
       ESP_LOGW(TAG, "wallbox left E0 (restarted?): E0 again");
-      if (writeReg(0x0005, 0xE0E0)) poll(B_STATUS);
+      if (writeE0(now)) poll(B_STATUS);
     }
     return;
+  }
+  if (now - _evccIcmaxAtMs.load() < EVCC_WRITE_GRACE_MS) return;
+  // the cache first, then evcc's value: if evcc writes in between, the
+  // value compared (and maybe written) is evcc's newest, never an older one
+  uint16_t shown, limit;
+  {
+    std::lock_guard<std::mutex> lock(_dataMutex);
+    const Block &lim = _blocks[B_LIMITS];
+    if (lim.atMs == 0 || nowMs() - lim.atMs > CACHE_MAX_AGE_MS) return;
+    shown = word(lim.data + 6);
+    limit = word(lim.data + 2) & 0x0FFF;
   }
   uint16_t expected;
   if (_evccTimedOut) {
@@ -1171,14 +1195,12 @@ void AblEmh1::checkIcmax()
   } else {
     return;  // evcc has not set a current since the boot yet; the watchdog covers it
   }
-  uint16_t shown;
-  {
-    std::lock_guard<std::mutex> lock(_dataMutex);
-    const Block &lim = _blocks[B_LIMITS];
-    if (lim.atMs == 0 || nowMs() - lim.atMs > CACHE_MAX_AGE_MS) return;
-    shown = word(lim.data + 6);
-  }
+  // above its own limit the box takes the write but shows its limit
+  // (measured: 20 A written, 010B = 16 A shown), so compare with that
+  if (expected != 0x03E8 && limit >= 50 && limit != 0x03E8 && (expected & 0x0FFF) > limit) expected = limit;
   if (shown == expected) return;
+  if (now - _lastFixMs < FIX_INTERVAL_MS) return;
+  _lastFixMs = now;
   ESP_LOGW(TAG, "wallbox shows Icmax 0x%04X instead of 0x%04X (restarted?): writing it again", shown, expected);
   if (writeReg(0x0014, expected)) {
     _icmaxRestores++;

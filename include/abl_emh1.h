@@ -83,7 +83,8 @@
             bool writeReg(uint16_t reg, uint16_t value);
             bool chargingNow();   // from the cached status block
             int icmaxShown();     // word 3 of 0x000F, -1 if not fresh
-            bool fixIcmaxOff(uint32_t now);  // re-write 03E8 if the box shows another value
+            bool fixIcmaxOff(uint32_t now);
+            bool writeE0(uint32_t now);        // E0E0, sets _e0Wanted  // re-write 03E8 if the box shows another value
             uint8_t outletState();
             bool feedbackOn();
             void setContactor(bool on);
@@ -128,6 +129,7 @@
             std::atomic<uint8_t> _targetSource{0};
             std::atomic<uint8_t> _phases{1};      // K1 off = 1p, on = 3p
             std::atomic<uint16_t> _evccIcmax{0x03E8};  // last Icmax evcc wrote
+            std::atomic<uint32_t> _evccIcmaxAtMs{0};    // when evcc last wrote Icmax (bridge)
             std::atomic<bool> _evccIcmaxKnown{false};
             std::atomic<bool> _restartRequested{false};
             std::atomic<uint32_t> _switchDelayMs{30000};
@@ -154,6 +156,7 @@
             bool _e0Wanted = false;            // switch task: E0 set by a switch/fault/restart
             uint32_t _e0SinceMs = 0;           // Locking: E0 seen since
             uint32_t _lastFixMs = 0;           // rate limit for corrective writes
+            uint32_t _e0WrittenMs = 0;         // switch task: last E0E0 written
             uint32_t _delayWriteFailSinceMs = 0;
     };
 
