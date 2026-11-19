@@ -316,7 +316,9 @@ static void sendResponseHeader(std::string &response, const char *title, bool in
 {
   response += "<!DOCTYPE html><html lang=\"en\"><head><meta charset='utf-8'>";
   response += "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\"/>";
-  appendf(response, "<title>Heidelberg Phase Switch - %s</title>", title);
+  // the model is chosen at boot: the heading names the wallbox in use
+  const char *product = s_abl ? "ABL Phase Switch" : "Heidelberg Phase Switch";
+  appendf(response, "<title>%s - %s</title>", product, title);
   if (inlineStyle) {
     response += "<style>";
     sendMinCss(response);
@@ -324,7 +326,7 @@ static void sendResponseHeader(std::string &response, const char *title, bool in
   } else {
     response += "<link rel=\"stylesheet\" href=\"style.css\">";
   }
-  response += "</head><body><h2>Heidelberg Phase Switch</h2>";
+  appendf(response, "</head><body><h2>%s</h2>", product);
   appendf(response, "<h3>%s</h3>", title);
   response += "<div id=\"content\">";
 }
