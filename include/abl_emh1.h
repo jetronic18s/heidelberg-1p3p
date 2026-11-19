@@ -67,6 +67,8 @@
             void handleClient(int fd, uint32_t addr);
             // The answer line for one request line, empty for no answer.
             // valid: a well-formed frame for our device ID (feeds the evcc watchdog)
+            static bool answerMatches(const uint8_t *request, size_t requestLength, const uint8_t *answer,
+                                      size_t length);
             std::string handleLine(const char *line, size_t length, bool &valid);
             bool cachedRead(uint16_t reg, uint16_t count, uint8_t *data, size_t &length);
             bool cachedReadRaw(uint16_t reg, uint16_t count, uint8_t *data, size_t &length);
@@ -131,6 +133,7 @@
             std::atomic<uint8_t> _phases{1};      // K1 off = 1p, on = 3p
             std::atomic<uint16_t> _evccIcmax{0x03E8};  // last Icmax evcc wrote
             std::atomic<uint32_t> _evccIcmaxAtMs{0};    // when evcc last wrote Icmax (bridge)
+            uint32_t _lastForwardMs = 0;           // bridge: last read forwarded to the box (_dataMutex)
             std::atomic<bool> _evccIcmaxKnown{false};
             std::atomic<bool> _restartRequested{false};
             std::atomic<uint32_t> _switchDelayMs{30000};

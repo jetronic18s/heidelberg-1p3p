@@ -39,6 +39,8 @@ static constexpr uint32_t CLIENT_IDLE_MS = 120000;
 // Cached blocks are only used while fresh: status is polled every second,
 // the others every 5 s (firmware, settings and serial number every 60 s).
 static constexpr uint32_t CACHE_MAX_AGE_MS = 3000;
+// bridge: reads the cache does not know go to the box at most this often
+static constexpr uint32_t FORWARD_INTERVAL_MS = 500;  // a box timeout costs 200 ms: at most 40 % of the bus
 static constexpr uint32_t CACHE_MAX_AGE_SLOW_MS = 15000;
 static constexpr uint32_t CACHE_MAX_AGE_STATIC_MS = 180000;
 
@@ -125,12 +127,14 @@ void AblEmh1::begin(uint8_t deviceId, uint32_t switchDelayMs)
     return;
   }
   _started = true;
-  if (xTaskCreate(taskEntry, "abl_emh1", 4096, this, 5, nullptr) != pdPASS) {
+  // the poll task above the bridge: evcc's clients must not starve the
+  // status polling that the switch and the Icmax supervision rely on
+  if (xTaskCreate(taskEntry, "abl_emh1", 4096, this, 6, nullptr) != pdPASS) {
     _started = false;
     ESP_LOGE(TAG, "task creation failed");
     return;
   }
-  if (xTaskCreate([](void *arg) { static_cast<AblEmh1 *>(arg)->bridgeTask(); }, "abl_bridge", 4096, this, 6,
+  if (xTaskCreate([](void *arg) { static_cast<AblEmh1 *>(arg)->bridgeTask(); }, "abl_bridge", 4096, this, 5,
                   nullptr) != pdPASS) {
     ESP_LOGE(TAG, "bridge task creation failed");
   }
@@ -550,6 +554,21 @@ bool AblEmh1::cachedReadRaw(uint16_t reg, uint16_t count, uint8_t *data, size_t 
   return false;
 }
 
+// A forwarded answer must belong to the request: same device and function
+// (or its exception), a read with the requested number of bytes, a write
+// echoing register and count. Anything else is e.g. a late answer to an
+// earlier request.
+bool AblEmh1::answerMatches(const uint8_t *request, size_t requestLength, const uint8_t *answer, size_t length)
+{
+  if (length < 3 || answer[0] != request[0] || (answer[1] & 0x7F) != request[1]) return false;
+  if (answer[1] & 0x80) return length == 3;  // exception: id, fc | 0x80, code
+  if (request[1] == 0x03) {
+    return requestLength == 6 && answer[2] == 2 * word(request + 4) && length == 3u + answer[2];
+  }
+  if (request[1] == 0x10) return length == 6 && requestLength >= 6 && memcmp(answer, request, 6) == 0;
+  return false;
+}
+
 std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
 {
   valid = false;
@@ -570,8 +589,10 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
   const uint8_t fc = raw[1];
 
   if (fc == 0x03 && pduLength == 6 && word(raw + 2) == 0x0036 && word(raw + 4) == 1) {
-    // virtual register: the phases the switch works towards
-    const uint8_t pdu[5] = {_deviceId, 0x03, 2, 0, _target.load()};
+    // virtual register: the phases the switch works towards; in a fault no
+    // switch happens, so the phases as they are
+    const uint8_t phases = _sw == Sw::Fault ? _phases.load() : _target.load();
+    const uint8_t pdu[5] = {_deviceId, 0x03, 2, 0, phases};
     return frameText(pdu, sizeof(pdu));
   }
   if (fc == 0x10 && pduLength == 9 && raw[4] == 0 && raw[5] == 1 && raw[6] == 2) {
@@ -579,6 +600,7 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
     const bool running = _sw == Sw::Running;
     if (reg == 0x0036) {
       if (value != 1 && value != 3) return "";
+      if (_sw == Sw::Fault) return "";  // no switch in a fault: evcc gets an error, not a silent no-op
       requestPhases((uint8_t)value, (uint8_t)SwitchSource::Evcc);
       return frameText(raw, 6);
     }
@@ -608,6 +630,18 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
       memcpy(pdu + 3, data, n);
       return frameText(pdu, 3 + n);
     }
+    // while switching, in a fault or before a restart the box's real state
+    // (E0, 03E8) must not reach evcc: no answer without a fresh cache
+    if (_sw != Sw::Running) return "";
+    // other registers go to the box, but at most one read per
+    // FORWARD_INTERVAL_MS for all clients together: the bus belongs to the
+    // status polling first
+    {
+      std::lock_guard<std::mutex> lock(_dataMutex);
+      const uint32_t now = nowMs();
+      if (_lastForwardMs != 0 && now - _lastForwardMs < FORWARD_INTERVAL_MS) return "";
+      _lastForwardMs = now;
+    }
   } else if (fc != 0x10) {
     return "";  // the box knows only 0x03 and 0x10
   }
@@ -619,6 +653,10 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
   // unanswered by design; writes must be answered
   const esp_err_t err = exchange(raw, pduLength, answer, sizeof(answer), answerLength, fc == 0x10);
   if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) return "";
+  if (!answerMatches(raw, pduLength, answer, answerLength)) {
+    ESP_LOGW(TAG, "bridge: answer does not match the request, dropped");
+    return "";
+  }
   if (fc == 0x10 && err == ESP_OK) {
     // evcc reads the result right away (0x000F after Icmax, 0x0004 after a
     // state change): refresh the cache before answering
@@ -690,7 +728,7 @@ void AblEmh1::bridgeTask()
               delete c;
               vTaskDelete(nullptr);
             },
-            "abl_client", 4096, ctx, 6, nullptr) != pdPASS) {
+            "abl_client", 4096, ctx, 5, nullptr) != pdPASS) {
       _bridgeClients--;
       close(fd);
       delete ctx;
