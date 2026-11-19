@@ -191,6 +191,7 @@ def prepare(b):
     b.sim("pv 0")
     b.evcc_post("mode/pv")
     b.evcc_post("phases/0")
+    b.evcc_post("maxcurrent/16")
     if "Fault" in b.esp_switch_state():
         raise TestFailure("the board is in a safety fault: restart it first")
     b.wait(lambda: "Running" in b.esp_switch_state(), 60, "phase switch idle")
@@ -342,12 +343,15 @@ def test_wallbox_silent(b):
 
 def test_box_reset(b):
     """Box restarts while charging: the board restores Icmax at once"""
+    # evcc in "now" with a 10 A limit writes a fixed Icmax: the PV control
+    # would change it while the box restarts (the car draws the box default)
     b.evcc_post("phases/1")
-    b.sim("pv 6000")
+    b.evcc_post("maxcurrent/10")
+    b.evcc_post("mode/now")
     b.sim("car on")
-    b.wait(lambda: b.charging_on(1), 120, "charging on 1p")
+    b.wait(lambda: b.charging_on(1) and 0x00A0 <= b.sim_state()["icmax_duty"] <= 0x00A8, 120,
+           "charging on 1p with 10 A")
     before = b.sim_state()["icmax_duty"]
-    b.check(before < 0x03E8, f"Icmax before: {before}")
     b.sim("reset")
     b.wait(lambda: not b.sim_state()["answering"], 5, "box restarting")
     b.wait(lambda: b.sim_state()["answering"], 20, "box answering again")
@@ -591,6 +595,11 @@ def post_cycle_base(b, values):
 
 def test_cycle_start_values(b):
     """Contactor cycle start values: added to the counters, logged, invalid values refused"""
+    # the heading follows the wallbox model
+    for path in ("/", "/status", "/config"):
+        page = b.esp_get(path)
+        b.check("<h2>ABL Phase Switch</h2>" in page and "<title>ABL Phase Switch" in page,
+                f"{path}: heading is not 'ABL Phase Switch'")
     before = abl_cycles(b)
     b.check(before is not None, "no contactor cycles on the status page")
     try:

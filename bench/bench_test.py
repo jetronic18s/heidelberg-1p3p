@@ -1402,6 +1402,11 @@ def post_cycle_base(esp, values):
 
 def test_cycle_start_values(b):
     """Contactor cycle start values: added to the counters, logged, checked, kept over a restart"""
+    # the heading follows the wallbox model
+    for path in ("/", "/status", "/config"):
+        page = urllib.request.urlopen(b.esp + path, timeout=5).read().decode("utf-8", "replace")
+        if "<h2>Heidelberg Phase Switch</h2>" not in page or "<title>Heidelberg Phase Switch" not in page:
+            raise TestFailure(f"{path}: heading is not 'Heidelberg Phase Switch'")
     before = b.esp_cycles()
     if not before:
         raise TestFailure("no contactor cycles on the status page")
