@@ -6,6 +6,7 @@
 > - Firmware komplett auf **natives ESP-IDF** (5.5.6) umgestellt, ohne Arduino/PlatformIO
 > - **LAN (Ethernet)** auf dem Dingtian DT-R002 funktioniert, mit automatischem Wechsel auf WLAN bei Ausfall
 > - Update per **OTA**, Releases mit Versionsnummer, [Fehlercodes](#fehlercodes) für Sicherheitsabschaltungen
+> - **Experimentell:** Unterstützung für die **ABL eMH1** (siehe [ABL eMH1](#abl-emh1-experimentell))
 > - Unterstützt wird nur das **Dingtian DT-R002** (ESP32 mit Relais, RS485 und LAN); die Firmware wird nur für dieses Board gebaut und getestet
 >
 > Für die Phasenumschaltung braucht evcc weiterhin einen Patch, in das offizielle evcc wird er voraussichtlich nicht übernommen: [modifizierte evcc Version](https://github.com/jetronic18s/evcc/tree/heidelberg-1p3p-0.318.1), Branch `heidelberg-1p3p-0.318.1`. Das ist evcc 0.318.1 mit dem Patch von [zivillian](https://github.com/zivillian/evcc) und zusätzlich dem Auslesen der Phasen vom ESP32 ([PR an zivillian](https://github.com/zivillian/evcc/pull/1)).
@@ -158,6 +159,84 @@ Erkennt der ESP einen Sicherheitsfehler, schaltet er beide Schütze ab und geht 
 | `0xE103` | Ungültige Rückmeldung im Betrieb (`Running`): kein oder widersprüchliches Rückmeldesignal. | Hilfsschalter-Verdrahtung, stabile Eingänge |
 | `0xE104` | Die Wallbox antwortet nach dem Einschalten 60 s lang nicht auf Modbus (z.B. nach einem Neustart). | RS485-Verdrahtung, startet die Wallbox überhaupt? Ein Neustart des ESP schaltet die Wallbox erneut aus und ein. |
 | `0xE105` | Beide Schütze sind abgeschaltet, aber ein Rückmelde-Eingang ist nach 8 s noch aktiv (beim Umschalten oder beim Start des ESP). | Klebt ein Schütz? Hilfsschalter-Verdrahtung |
+
+## ABL eMH1 (experimentell)
+
+Statt der Heidelberg kann der ESP auch eine **ABL eMH1** (EVCC2/EVCC3-Controller, z. B. Typ 1W1121, Firmware 4.1) steuern. Getestet ist das mit einem Simulator (alle Umschalt- und Fehlerfälle), mit einer echten Box am Bus (Umschaltung über die Weboberfläche, ohne Schütz) und mit einem Auto 1-phasig direkt an der Box. Mit eingebautem Schütz K1 und Auto ist es **noch nicht getestet**.
+
+### Aufbau (Variante B)
+
+Die Wallbox bleibt unverändert. In einem eigenen Kasten neben der Wallbox sitzen der ESP (Dingtian DT-R002) mit Netzteil und ein **2-poliges Schütz K1 mit Hilfskontakt**, das **L2 und L3** vor dem FI der Wallbox schaltet. L1 und N gehen immer durch, die Box bleibt also auch beim Umschalten eingeschaltet. Die Zuleitung wird über Reihenklemmen durch den Kasten geschleift.
+
+- **K1** wird über **RELAY2** angesteuert. Die Rückmeldung kommt vom **Öffner (NC, 21/22)** des Hilfskontakts auf **I2**, gegen GND.
+- **RS485** geht an die RJ45- bzw. RJ12-Buchse der Box.
+- Verdrahtung, Klemmenbezeichnungen, Pinbelegung und Prüfliste stehen in [docs/abl-emh1-wiring.md](docs/abl-emh1-wiring.md), als PDF in [docs/abl-emh1-wiring.pdf](docs/abl-emh1-wiring.pdf).
+- **Vor dem ersten Laden** K1 mehrmals ohne Auto schalten. Dabei dürfen weder die Box neu starten noch FI oder RDC-MD der Wallbox auslösen.
+
+Die Arbeiten dürfen nur von einer Elektrofachkraft ausgeführt werden; Hinweise dazu im Verdrahtungsplan.
+
+### Einstellungen
+
+Unter *Config* wird bei *Wallbox model* **ABL eMH1** gewählt und bei *ABL device ID* die Geräte-ID der Box eingestellt (1–16, Standard 1). Danach ist ein Neustart nötig. Ohne Auswahl bleibt es bei der Heidelberg.
+
+Die Umschaltpause (*Phase switch delay*) gilt für beide Modelle; empfohlen sind 20 s.
+
+### Ablauf beim Umschalten
+
+1. Icmax `03E8`: Die Box nimmt den Ladestrom weg.
+2. Warten, bis der Strom auf allen Phasen höchstens 0,5 A beträgt, dann noch 1 s. Bei einer Box ohne Phasenstrommessung wartet der ESP 5 s nach dem letzten Ladezustand.
+3. `E0E0`: Die Box öffnet ihr eigenes Schütz und sperrt die Steckdose.
+4. K1 schalten und die Rückmeldung abwarten.
+5. Umschaltpause abwarten.
+6. `A1A1`: Die Box gibt die Steckdose frei, das Auto lädt ohne Abstecken weiter (gemessen nach etwa 9 s).
+7. Der ESP setzt den Ladestrom, den evcc zuletzt geschrieben hat.
+
+**K1 schaltet nur, wenn das Schütz in der ABL offen ist.** Bei jeder Umschaltung, ob durch evcc oder über die Weboberfläche, setzt der ESP die Box vorher auf `E0E0`. Er schaltet K1 erst, wenn die Box E0 meldet, seitdem 1 s vergangen ist und kein Strom mehr fließt. An der Ladedose und damit am Ladegerät im Auto liegt beim Umschalten also keine Spannung an, und K1 schaltet nie unter Last. Im Test mit Auto hat E0 den Strom innerhalb von 1 s getrennt. Eine eigene Rückmeldung vom Schütz der ABL gibt es nicht; der ESP verlässt sich auf den Zustand, den die Box meldet. Die Ausnahme ist ein Absturz oder Stromausfall des ESP, siehe [Bekannte Grenzen](#bekannte-grenzen).
+
+Während der Umschaltung sieht evcc weiter den Zustand von vorher. Schreibbefehle von evcc auf Zustand und Ladestrom hält der ESP zurück.
+
+### evcc
+
+evcc spricht mit dem ESP über das **ASCII-Protokoll per TCP**, Port 502. Der normale evcc-Treiber `abl` funktioniert damit ohne Änderung:
+
+```yaml
+chargers:
+  - name: abl
+    type: template
+    template: abl
+    modbus: rs485tcpip
+    host: <IP des ESP>
+    port: 502
+    id: 1
+```
+
+Ohne Patch steuert evcc das Laden, umschalten lässt sich nur über die Weboberfläche des ESP. Für die automatische Umschaltung durch evcc braucht der Treiber einen kleinen Patch, der das Register `0x0036` liest und schreibt. Der Patch ist noch nicht veröffentlicht.
+
+### Überwachung
+
+- **evcc-Watchdog:** Kommt 60 s lang keine gültige Anfrage von evcc, setzt der ESP Icmax auf `03E8`. Sobald evcc wieder da ist, setzt es seinen Ladestrom selbst.
+- **Ladestrom:** Nach einem Stromausfall startet die Box mit ihrem Standardstrom (16 A). Der ESP vergleicht den Ladestrom der Box jede Sekunde mit dem von evcc und schreibt ihn bei einer Abweichung neu. Nach seinem eigenen Start setzt er `03E8`, bis evcc einen Strom schreibt.
+- **Neustart und OTA:** Vor einem Neustart stoppt der ESP das Laden und sperrt die Box (`E0E0`). Erst danach fällt K1 ab.
+- **Statusseite:** Sie zeigt Zustand, Phasenströme, Icmax und eine Ladeleistung. Die Ladeleistung ist geschätzt, Phasenströme mal 230 V, weil die eMH1 keine Spannung misst. Einen Energiezähler hat die eMH1 nicht.
+
+### Fehlercodes ABL
+
+| Code | Bedeutung | Prüfen |
+| ---- | --------- | ------ |
+| `0xE201` | Der Strom ist vor dem Umschalten nicht innerhalb von 30 s auf 0 gegangen. | Reagiert das Auto auf die Stromvorgabe? |
+| `0xE202` | Die Box ist vor dem Umschalten nicht auf E0 gegangen. | RS485, Geräte-ID |
+| `0xE203` | Nach dem Schalten von K1 kam keine passende Rückmeldung. | Schaltet K1? Hilfskontakt NC an I2 |
+| `0xE204` | K1 ist im Betrieb abgefallen oder angezogen, ohne dass geschaltet wurde. | Ansteuerung, Hilfskontakt |
+| `0xE205` | Die Box antwortet beim Umschalten nicht. | RS485, Versorgung der Box |
+
+Im Fehlerzustand setzt der ESP Icmax auf `03E8` und sperrt die Box mit `E0E0`, sobald kein Strom mehr fließt (spätestens nach 5 s). K1 bleibt, wie es ist, damit es nicht unter Last schaltet. evcc sieht den Zustand `F2`. Der Fehler bleibt bis zum nächsten Neustart des ESP bestehen.
+
+### Bekannte Grenzen
+
+- Stürzt der ESP ab oder verliert er beim 3-phasigen Laden seine Versorgung, fällt das Relais ab, und K1 trennt L2 und L3 unter Last. Das ist bei der Heidelberg genauso. K1 muss deshalb für das Abschalten des Ladestroms ausgelegt sein (AC-1). Geplante Neustarts stoppen das Laden vorher.
+- Nach einem Start des ESP ist K1 aus (1-phasig). evcc schaltet danach bei Bedarf wieder um.
+
+Messwerte und Registerbeschreibung: [docs/abl-emh1.md](docs/abl-emh1.md). Entwurf und Ablauf im Detail: [docs/abl-emh1-design.md](docs/abl-emh1-design.md).
 
 ## Darf ich das?
 
