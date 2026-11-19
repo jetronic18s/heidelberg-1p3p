@@ -1051,6 +1051,7 @@ void AblEmh1::switchStep()
           _phases = _swTo;
           if (_swTo == 3) cycleCounterContactorOn(3);
           cycleCounterPhaseSwitch();
+          _delayEndMs = now + _switchDelayMs;
           _sw = Sw::Delay;
           _stepSinceMs = now;
         }
@@ -1150,6 +1151,19 @@ std::string AblEmh1::switchText()
     case Sw::Releasing: out += "Unlocking"; break;
     case Sw::Fault: out += "Fault"; break;
     case Sw::Restarting: out += "Restarting"; break;
+  }
+  // the same additions as PhaseSwitch::getState() of the Heidelberg
+  char extra[48];
+  if (_sw == Sw::Fault && _faultCode != 0) {
+    snprintf(extra, sizeof(extra), " [0x%04X]", (unsigned)_faultCode.load());
+    out += extra;
+  }
+  if (_started && _silent) out += " [wallbox not responding]";
+  if (_evccTimedOut) out += " [evcc timeout]";
+  if (_sw == Sw::Delay) {
+    const int32_t left = (int32_t)(_delayEndMs.load() - nowMs());
+    snprintf(extra, sizeof(extra), " (delayed for %ldms)", (long)(left > 0 ? left : 0));
+    out += extra;
   }
   return out;
 }

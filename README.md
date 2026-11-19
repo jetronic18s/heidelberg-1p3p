@@ -229,6 +229,7 @@ Ohne Patch steuert evcc das Laden, umschalten lässt sich nur über die Weboberf
 - **evcc-Watchdog:** Kommt 60 s lang keine gültige Anfrage von evcc, setzt der ESP Icmax auf `03E8`. Sobald evcc wieder da ist, setzt es seinen Ladestrom selbst.
 - **Ladestrom:** Nach einem Stromausfall startet die Box mit ihrem Standardstrom (16 A). Der ESP vergleicht den Ladestrom der Box jede Sekunde mit dem von evcc und schreibt ihn bei einer Abweichung neu. Nach seinem eigenen Start setzt er `03E8`, bis evcc einen Strom schreibt.
 - **Neustart und OTA:** Vor einem Neustart stoppt der ESP das Laden und sperrt die Box (`E0E0`). Erst danach fällt K1 ab.
+- **Startseite:** Die Zustandszeile hat dieselbe Form wie bei der Heidelberg, z. B. `3P Delay (delayed for 17340ms)` mit der Restzeit der Umschaltpause, `1P Fault [0xE201]`, dazu `[wallbox not responding]` und `[evcc timeout]`.
 - **Statusseite:** Sie zeigt Zustand, Phasenströme, Icmax und eine Ladeleistung. Die Ladeleistung ist geschätzt, Phasenströme mal 230 V, weil die eMH1 keine Spannung misst. Einen Energiezähler hat die eMH1 nicht.
 
 ### Fehlercodes ABL

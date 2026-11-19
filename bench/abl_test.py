@@ -262,7 +262,7 @@ def test_web_switch(b):
     """Web page switch without a car"""
     for target in (3, 1):
         b.esp_post(f"/{target}p")
-        b.wait(lambda: b.esp_switch_state() == f"{target}P Running", 30, f"{target}P Running")
+        b.wait(lambda: b.esp_switch_state().startswith(f"{target}P Running"), 30, f"{target}P Running")
         b.wait(lambda: b.sim_state()["powered_phases"] == target, 10, f"simulator on {target}p")
         st = b.esp_status()
         b.check("none" in st.get("Safety Fault", ""), f"fault: {st.get('Safety Fault')}")
@@ -284,7 +284,7 @@ def test_no_e0_for_evcc(b):
             seen.add(st[9:11])
         if lim:
             b.check(lim[19:23] != "03E8", f"evcc would see Icmax off while switching: {lim}")
-        if b.esp_switch_state() == "3P Running" and b.charging_on(3):
+        if b.esp_switch_state().startswith("3P Running") and b.charging_on(3):
             break
         time.sleep(0.2)
     b.check("E0" not in seen, f"evcc saw E0: states {sorted(seen)}")
@@ -392,6 +392,8 @@ def test_box_reset_in_delay(b):
     b.wait(lambda: b.charging_on(1), 120, "charging on 1p")
     b.evcc_post("phases/3")
     b.wait(lambda: "Delay" in b.esp_switch_state(), 60, "switch delay")
+    b.check(re.search(r"Delay \(delayed for \d+ms\)", b.esp_switch_state()),
+            f"no countdown in the switch delay: {b.esp_switch_state()!r}")
     b.sim("reset")
     default = None
     deadline = time.monotonic() + 60
@@ -547,7 +549,7 @@ def test_bridge_flood(b):
 def test_phases_in_fault(b):
     """In a fault 0x0036 shows the real phases and a switch request gets no answer"""
     b.sim("car off")
-    b.wait(lambda: b.esp_switch_state() == "1P Running" or b.esp_switch_state() == "3P Running", 30, "idle")
+    b.wait(lambda: b.esp_switch_state().startswith("1P Running") or b.esp_switch_state().startswith("3P Running"), 30, "idle")
     phases = int(b.esp_switch_state()[0])
     target = 3 if phases == 1 else 1
     try:
@@ -572,7 +574,7 @@ def test_box_reset_at_switch_start(b):
     b.sim("reset")  # silent for the boot delay (5.4 s)
     b.esp_post(f"/{target}p")
     b.check(not b.sim_state()["answering"], "the box answered already: the switch did not start while it restarted")
-    b.wait(lambda: b.esp_switch_state() == f"{target}P Running" or "Fault" in b.esp_switch_state(), 60,
+    b.wait(lambda: b.esp_switch_state().startswith(f"{target}P Running") or "Fault" in b.esp_switch_state(), 60,
            f"{target}P Running")
     st = b.esp_status()
     b.check("none" in st.get("Safety Fault", ""), f"fault: {st.get('Safety Fault')}")
@@ -950,7 +952,7 @@ class RandomRun:
             self.tick()
             try:
                 lp = b.lp() or {}
-                ok = (b.esp_switch_state() == f"{target}P Running"
+                ok = (b.esp_switch_state().startswith(f"{target}P Running")
                       and b.esp_status().get("Wallbox", "").startswith("ok")
                       and b.charging_on(target)
                       and lp.get("charging") and lp.get("phasesActive") == target)

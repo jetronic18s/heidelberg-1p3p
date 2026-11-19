@@ -118,7 +118,7 @@
             uint32_t _requestsWindow[60] = {};
             uint32_t _windowSecond = 0;
             uint32_t _outages = 0;
-            bool _silent = true;
+            std::atomic<bool> _silent{true};     // also read by the web page
             std::atomic<uint32_t> _bridgeMessages{0};
             std::atomic<uint32_t> _bridgeErrors{0};   // requests left unanswered
             std::atomic<uint32_t> _bridgeClients{0};
@@ -141,6 +141,7 @@
             std::atomic<uint32_t> _switchCount{0};
             std::atomic<uint32_t> _lastSwitchMs{0};      // duration of the last switch
             std::atomic<uint32_t> _lastSwitchAtMs{0};
+            std::atomic<uint32_t> _delayEndMs{0};        // end of the switch delay (web page countdown)
             uint8_t _swFrom = 1, _swTo = 1, _swSource = 0;
             uint32_t _swStartMs = 0, _stepSinceMs = 0, _zeroSinceMs = 0, _feedbackSinceMs = 0;
             uint32_t _mismatchSinceMs = 0;
@@ -150,7 +151,7 @@
             // evcc watchdog: no request for this long sets Icmax 03E8
             uint32_t _evccTimeoutMs = 60000;
             uint32_t _bootMs = 0;
-            bool _evccTimedOut = false;        // switch task only
+            std::atomic<bool> _evccTimedOut{false};  // written by the switch task, read by the web page
             uint32_t _evccTimedOutAtMs = 0;
             std::atomic<uint32_t> _evccTimeouts{0};
             bool _stopE0Written = false;       // restart/fault: E0 only after the current is 0
