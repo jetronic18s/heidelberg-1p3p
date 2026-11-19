@@ -360,6 +360,17 @@ evcc-abl (port 7071) ──ASCII over TCP:502──▶ ESP32 bench board (ABL mo
   Tasmota plug that feeds the board, `--plug`; `--soak <minutes>` runs a PV
   sine curve instead). After every test
   `e0_under_load` must be unchanged.
+- **Random test:** `bench/abl_test.py --random <minutes> [--seed N]` fires a
+  random event every 5-60 s (PV and house load, car unplugged, car slow to
+  stop, box silent or restarting, lost Icmax writes, meter off, web and evcc
+  switches, evcc modes, evcc stopped up to 90 s, bridge flood, board restart,
+  board power loss at most every 20 min). All the time: no cut under load, no
+  E0 under load, no unexpected restart, memory minimum above 100 kB, no
+  safety fault unless the box was silent or restarting shortly before (then
+  the board is restarted and the run goes on). Every 8-15 events a settle
+  check: disturbances off, the board must charge on 1p (PV 2.5 kW) or 3p
+  (PV 9 kW) within 480 s. On a failure it prints the seed and the last
+  events; the same seed gives the same events.
 - **Real box:** `bench/abl_probe.py` reads (and writes a few tested values
   to) a box on the USB adapter; `bench/abl_car_test.py` logs a box with a car
   and a Tasmota plug as reference meter, with a hard 10 A limit. Never put

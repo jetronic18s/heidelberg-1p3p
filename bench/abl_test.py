@@ -10,16 +10,20 @@ relay 2 COM to GND, NC to input 2 (the relay plays K1, its NC contact the
 auxiliary contact).
 
 Usage: bench/abl_test.py [--esp 192.168.178.51] [test numbers]
+       bench/abl_test.py --soak MINUTES
+       bench/abl_test.py --random MINUTES [--seed N]
 """
 import argparse
 import json
 import math
 import os
+import random
 import re
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -100,14 +104,28 @@ class Bench:
                 return None
 
     # Tasmota plug that feeds the board (its /cm API is off: the web toggle is used)
+    def plug_get(self, path):
+        # the plug is on WLAN and sometimes slow: several tries
+        for attempt in range(5):
+            try:
+                return urllib.request.urlopen(f"{self.plug}{path}", timeout=10).read().decode("utf-8", "replace")
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(2)
+
     def plug_on(self):
-        text = urllib.request.urlopen(f"{self.plug}/?m=1", timeout=5).read().decode("utf-8", "replace")
+        text = self.plug_get("/?m=1")
         return text.rstrip().endswith("ON") or ">ON<" in text
 
     def plug_set(self, on):
-        if self.plug_on() != on:
-            urllib.request.urlopen(f"{self.plug}/?m=1&o=1", timeout=5).read()
-        self.wait(lambda: self.plug_on() == on, 10, "plug " + ("on" if on else "off"))
+        # the web toggle: toggle only while the state is wrong, and check again
+        deadline = time.monotonic() + 60
+        while self.plug_on() != on:
+            if time.monotonic() > deadline:
+                raise TestFailure("plug " + ("on" if on else "off") + " failed")
+            self.plug_get("/?m=1&o=1")
+            time.sleep(2)
 
     # evcc
     def lp(self):
@@ -464,36 +482,48 @@ def test_board_power_loss(b):
     b.check("none" in st.get("Safety Fault", ""), f"fault: {st.get('Safety Fault')}")
 
 
-def test_bridge_flood(b):
-    """Clients flood the bridge with reads the box ignores: polling and a switch go on"""
-    import threading
-    stop = threading.Event()
-    answered = [0, 0]  # answered, sent
+class BridgeFlood:
+    """Clients that flood the bridge with reads the box ignores (count 1 at 0x0001)"""
 
-    def flood():
-        while not stop.is_set():
+    def __init__(self, esp, clients=2):  # evcc keeps the third slot
+        self.esp = esp
+        self.stop_event = threading.Event()
+        self.answered = 0
+        self.sent = 0
+        self.threads = [threading.Thread(target=self._run, daemon=True) for _ in range(clients)]
+        for t in self.threads:
+            t.start()
+
+    def _run(self):
+        while not self.stop_event.is_set():
             try:
-                with socket.create_connection((b.esp, 502), timeout=3) as s:
+                with socket.create_connection((self.esp, 502), timeout=3) as s:
                     s.settimeout(0.2)
-                    while not stop.is_set():
+                    while not self.stop_event.is_set():
                         # five frames in one packet; count 1: the box does not answer
                         s.sendall(ascii_frame("010300010001") * 5)
-                        answered[1] += 5
+                        self.sent += 5
                         try:
                             if s.recv(100):
-                                answered[0] += 1
+                                self.answered += 1
                         except socket.timeout:
                             pass
             except OSError:
                 time.sleep(0.5)
 
+    def stop(self):
+        self.stop_event.set()
+        for t in self.threads:
+            t.join(5)
+
+
+def test_bridge_flood(b):
+    """Clients flood the bridge with reads the box ignores: polling and a switch go on"""
     b.evcc_post("phases/1")
     b.sim("pv 9000")
     b.sim("car on")
     b.wait(lambda: b.charging_on(1), 120, "charging on 1p")
-    threads = [threading.Thread(target=flood, daemon=True) for _ in range(2)]  # evcc keeps the third slot
-    for t in threads:
-        t.start()
+    flood = BridgeFlood(b.esp)
     try:
         time.sleep(5)
         st = b.esp_status()
@@ -504,11 +534,9 @@ def test_bridge_flood(b):
         b.check("none" in st.get("Safety Fault", ""), f"fault: {st.get('Safety Fault')}")
         b.check(st.get("Wallbox", "").startswith("ok"), f"wallbox while flooded: {st.get('Wallbox')}")
     finally:
-        stop.set()
-        for t in threads:
-            t.join(5)
-    b.note(f"flood: {answered[1]} requests, {answered[0]} answered")
-    b.check(answered[0] == 0, "the bridge answered a read the box ignores")
+        flood.stop()
+    b.note(f"flood: {flood.sent} requests, {flood.answered} answered")
+    b.check(flood.answered == 0, "the bridge answered a read the box ignores")
 
 
 def test_phases_in_fault(b):
@@ -588,6 +616,339 @@ def soak(b, minutes):
     b.check(not errors, f"{len(errors)} evcc error lines")
 
 
+def memory_min_kb(st):
+    m = re.search(r"minimum (\d+) kB", st.get("Memory", ""))
+    return int(m.group(1)) if m else None
+
+
+class RandomRun:
+    """Random events (PV, car, box silent or restarting, lost writes, meter, web and evcc switches,
+    evcc restarts, bridge floods, board restarts and power losses), invariants checked all the time
+    and, every 8-15 events, a settle check: with the disturbances gone the system must find back
+    to charging on the expected phases."""
+
+    EVENTS = {"pv": 6, "house": 2, "car": 2, "stopdelay": 1, "silent": 2, "reset": 1, "dropicmax": 1,
+              "meter": 1, "web": 2, "evcc_phases": 2, "evcc_mode": 2, "evcc_restart": 1, "flood": 1,
+              "reboot": 0.5, "power": 0.5}
+    MIN_HEAP_KB = 100
+    POWER_LOSS_INTERVAL_S = 20 * 60
+    FAULT_WINDOW_S = 120  # after the box was silent or restarted a safety fault is a valid outcome
+
+    def __init__(self, b, seed):
+        self.b = b
+        self.seed = seed
+        self.rng = random.Random(seed)
+        self.history = []
+        self.counts = {}
+        self.undo = []  # [due, description, action]
+        self.flood = None
+        self.evcc_down = False
+        self.car_off = False
+        self.meter_off = False
+        self.silent = False
+        self.disturbed_until = 0.0
+        self.unreachable_ok_until = 0.0
+        self.unreachable_since = None
+        self.expect_restart = False
+        self.last_power_loss = time.monotonic()
+        self.faults = []
+        self.e0_in_fault = 0
+        self.settles = []
+        self.switches = 0
+        self.last_phases = None
+        s = b.sim_state()
+        self.cuts, self.e0 = s["cuts_under_load"], s["e0_under_load"]
+        st = b.esp_status()
+        self.last_uptime = uptime_s(st)
+        self.mem_start = st["Memory"]
+
+    def log(self, text):
+        self.history.append(f"{time.strftime('%H:%M:%S')} {text}")
+        self.b.note(text)
+
+    def later(self, delay, description, action):
+        self.undo.append([time.monotonic() + delay, description, action])
+
+    def run_due(self, everything=False):
+        now = time.monotonic()
+        for item in sorted(self.undo, key=lambda u: u[0]):
+            if everything or item[0] <= now:
+                self.undo.remove(item)
+                self.log(f"  {item[1]}")
+                item[2]()
+
+    def restart_expected(self, seconds=90):
+        self.expect_restart = True
+        self.unreachable_ok_until = time.monotonic() + seconds
+
+    # ---------------------------------------------------------- invariants
+    def tick(self):
+        b, now = self.b, time.monotonic()
+        s = b.sim_state()
+        if s["cuts_under_load"] != self.cuts:
+            raise TestFailure(f"K1 switched under load ({s['cuts_under_load'] - self.cuts}x)")
+        if s["e0_under_load"] != self.e0:
+            if now < self.disturbed_until:
+                self.e0_in_fault += s["e0_under_load"] - self.e0
+                self.log(f"E0 under load while the box was disturbed (fault handling), noted")
+                self.e0 = s["e0_under_load"]
+            else:
+                raise TestFailure(f"E0 while current flowed ({s['e0_under_load'] - self.e0}x)")
+        if self.last_phases and s["powered_phases"] != self.last_phases:
+            self.switches += 1
+        self.last_phases = s["powered_phases"]
+        if self.expect_restart and now > self.unreachable_ok_until + 60:
+            self.expect_restart = False  # the restart did not happen (request lost): watch again
+            self.log("expected restart did not happen")
+        try:
+            st = b.esp_status()
+        except OSError:
+            if now < self.unreachable_ok_until:
+                return
+            self.unreachable_since = self.unreachable_since or now
+            if now - self.unreachable_since > 20:
+                raise TestFailure("the board does not answer for 20 s")
+            return
+        self.unreachable_since = None
+        up = uptime_s(st)
+        if up < self.last_uptime:
+            if not self.expect_restart:
+                raise TestFailure(f"the board restarted (uptime {st['Uptime']}, {st.get('Last restart')})")
+            self.expect_restart = False
+            self.log(f"board back after the restart ({st.get('Last restart')})")
+        self.last_uptime = up
+        heap = memory_min_kb(st)
+        if heap is not None and heap < self.MIN_HEAP_KB:
+            raise TestFailure(f"memory low: {st['Memory']}")
+        fault = st.get("Safety Fault", "")
+        if "none" not in fault and not self.expect_restart:
+            if now >= self.disturbed_until:
+                raise TestFailure(f"safety fault without a disturbed box: {fault}")
+            self.faults.append(fault)
+            self.log(f"safety fault after a disturbed box (valid): {fault}; restarting the board")
+            b.esp_post("/reboot")
+            self.restart_expected()
+
+    def pause(self, seconds):
+        end = time.monotonic() + seconds
+        while True:
+            self.run_due()
+            self.tick()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(2.0, left))
+
+    # ---------------------------------------------------------- events
+    def event(self):
+        names = list(self.EVENTS)
+        name = self.rng.choices(names, weights=[self.EVENTS[n] for n in names])[0]
+        b, r, now = self.b, self.rng, time.monotonic()
+        if name.startswith("evcc_") and self.evcc_down:
+            name = "pv"
+        if name == "power" and (not b.plug or now - self.last_power_loss < self.POWER_LOSS_INTERVAL_S):
+            name = "pv"
+        if name in ("car", "silent", "meter", "flood") and getattr(self, {"car": "car_off", "silent": "silent",
+                                                                          "meter": "meter_off", "flood": "flood"}[name]):
+            name = "pv"
+        self.counts[name] = self.counts.get(name, 0) + 1
+        if name == "pv":
+            w = r.randrange(0, 10001, 100)
+            self.log(f"pv {w} W")
+            b.sim(f"pv {w}")
+        elif name == "house":
+            w = r.randrange(0, 3001, 100)
+            self.log(f"house {w} W")
+            b.sim(f"house {w}")
+        elif name == "car":
+            back = r.uniform(5, 90)
+            self.log(f"car unplugged for {back:.0f} s")
+            b.sim("car off")
+            self.car_off = True
+            self.later(back, "car plugged in", self._car_on)
+        elif name == "stopdelay":
+            d = round(r.uniform(0, 5), 1)
+            self.log(f"car stops {d} s after a stop")
+            b.sim(f"stopdelay {d}")
+        elif name == "silent":
+            d = r.uniform(2, 20)
+            self.log(f"box silent for {d:.0f} s")
+            b.sim("silent on")
+            self.silent = True
+            self.disturbed_until = max(self.disturbed_until, now + d + self.FAULT_WINDOW_S)
+            self.later(d, "box answers again", self._silent_off)
+        elif name == "reset":
+            self.log("box restarts")
+            b.sim("reset")
+            self.disturbed_until = max(self.disturbed_until, now + self.FAULT_WINDOW_S)
+        elif name == "dropicmax":
+            n = r.randint(1, 3)
+            self.log(f"the next {n} Icmax writes get lost")
+            b.sim(f"dropicmax {n}")
+        elif name == "meter":
+            back = r.uniform(30, 300)
+            self.log(f"phase current meter off for {back:.0f} s")
+            b.sim("meter off")
+            self.meter_off = True
+            self.later(back, "phase current meter on", self._meter_on)
+        elif name == "web":
+            p = r.choice((1, 3))
+            self.log(f"web page switch to {p}p")
+            self._try(lambda: b.esp_post(f"/{p}p"))
+        elif name == "evcc_phases":
+            p = r.choices((0, 1, 3), weights=(2, 1, 1))[0]
+            self.log(f"evcc phases {p or 'auto'}")
+            self._try(lambda: b.evcc_post(f"phases/{p}"))
+        elif name == "evcc_mode":
+            m = r.choices(("pv", "minpv", "now", "off"), weights=(3, 1, 1, 1))[0]
+            self.log(f"evcc mode {m}")
+            self._try(lambda: b.evcc_post(f"mode/{m}"))
+        elif name == "evcc_restart":
+            back = r.uniform(5, 90)
+            self.log(f"evcc stopped for {back:.0f} s" + (" (watchdog)" if back > 60 else ""))
+            b.evcc_stop()
+            self.evcc_down = True
+            self.later(back, "evcc started", self._evcc_start)
+        elif name == "flood":
+            d = r.uniform(5, 30)
+            self.log(f"bridge flood for {d:.0f} s")
+            self.flood = BridgeFlood(b.esp)
+            self.later(d, "bridge flood stopped", self._flood_stop)
+        elif name == "reboot":
+            self.log("board restart from the web page")
+            self._try(lambda: b.esp_post("/reboot"))
+            self.restart_expected()
+        elif name == "power":
+            self.power_loss()
+
+    def _try(self, action):
+        try:
+            action()
+        except (OSError, TestFailure) as err:
+            self.log(f"  (request failed: {err})")
+
+    def _car_on(self):
+        self.b.sim("car on")
+        self.car_off = False
+
+    def _silent_off(self):
+        self.b.sim("silent off")
+        self.silent = False
+
+    def _meter_on(self):
+        self.b.sim("meter on")
+        self.meter_off = False
+
+    def _evcc_start(self):
+        self.b.evcc_start()
+        self.evcc_down = False
+
+    def _flood_stop(self):
+        flood, self.flood = self.flood, None
+        flood.stop()
+        self.log(f"  flood: {flood.sent} requests, {flood.answered} answered")
+        if flood.answered:
+            raise TestFailure("the bridge answered a read the box ignores")
+
+    def power_loss(self):
+        b = self.b
+        off = self.rng.uniform(2, 10)
+        self.log(f"board without power for {off:.0f} s")
+        self.last_power_loss = time.monotonic()
+        self.restart_expected(120)
+        b.plug_set(False)
+        try:
+            deadline = time.monotonic() + 15
+            while b.esp_switch_state() and time.monotonic() < deadline:
+                time.sleep(0.5)
+            b.sim("phases 1")  # K1 drops without power: a cut under load is expected here
+            time.sleep(off)
+        finally:
+            b.plug_set(True)
+        try:
+            b.wait(lambda: b.esp_switch_state().startswith("1P"), 60, "board back in 1P")
+        finally:
+            time.sleep(2)  # the simulator reads the board's page once a second
+            b.sim("phases auto")
+            self.cuts = b.sim_state()["cuts_under_load"]
+
+    # ---------------------------------------------------------- settle
+    def settle(self):
+        b = self.b
+        self.run_due(everything=True)
+        target = self.rng.choice((1, 3))
+        self.log(f"settle: disturbances off, pv {'2500' if target == 1 else '9000'} W, expect charging on {target}p")
+        for c in ("dropicmax 0", "stopdelay 3", "house 0", "phases auto", "car on",
+                  "pv 2500" if target == 1 else "pv 9000"):
+            b.sim(c)
+        b.evcc_post("mode/pv")
+        b.evcc_post("phases/0")
+        t0 = time.monotonic()
+        deadline = t0 + 480
+        while True:
+            self.tick()
+            try:
+                lp = b.lp() or {}
+                ok = (b.esp_switch_state() == f"{target}P Running"
+                      and b.esp_status().get("Wallbox", "").startswith("ok")
+                      and b.charging_on(target)
+                      and lp.get("charging") and lp.get("phasesActive") == target)
+            except OSError:
+                ok = False
+            if ok:
+                break
+            if time.monotonic() > deadline:
+                s = b.sim_state()
+                raise TestFailure(f"not settled on {target}p after 480 s: board {b.esp_switch_state()!r}, "
+                                  f"box {s['state']} {s['powered_phases']}p {s['currents']}, "
+                                  f"evcc charging {lp.get('charging')} {lp.get('phasesActive')}p")
+            time.sleep(2)
+        took = time.monotonic() - t0
+        self.settles.append(took)
+        self.log(f"settled on {target}p in {took:.0f} s")
+
+    # ---------------------------------------------------------- run
+    def run(self, minutes):
+        b = self.b
+        evcc_log = os.path.join(BENCH_DIR, "abl", "evcc.log")
+        log_start = os.path.getsize(evcc_log)
+        self.log(f"seed {self.seed}, {minutes} min, start: {self.mem_start}")
+        b.sim("car on")
+        end = time.monotonic() + minutes * 60
+        events, next_settle = 0, self.rng.randint(8, 15)
+        try:
+            while time.monotonic() < end:
+                self.event()
+                events += 1
+                self.pause(self.rng.uniform(5, 60))
+                if events >= next_settle:
+                    self.settle()
+                    events, next_settle = 0, self.rng.randint(8, 15)
+            self.settle()
+        except Exception:
+            print(f"\n    seed {self.seed}; the last events:")
+            for line in self.history[-25:]:
+                print("      " + line)
+            raise
+        finally:
+            for item in list(self.undo):
+                try:
+                    item[2]()
+                except Exception as err:  # cleanup must go on
+                    b.note(f"cleanup {item[1]}: {err}")
+            self.undo.clear()
+        st = b.esp_status()
+        with open(evcc_log, errors="replace") as f:
+            f.seek(log_start)
+            errors = [l for l in f if " ERROR " in l or "[error]" in l.lower() or " FATAL " in l]
+        b.note("events: " + ", ".join(f"{k} {v}" for k, v in sorted(self.counts.items(), key=lambda kv: -kv[1])))
+        b.note(f"{self.switches} phase switches, {len(self.settles)} settle checks "
+               f"(max {max(self.settles):.0f} s), {len(self.faults)} valid faults, "
+               f"{self.e0_in_fault} E0 under load in fault handling")
+        b.note(f"end: {st['Memory']}, wallbox {st['Wallbox']}")
+        b.note(f"evcc: {len(errors)} error lines (expected while the box was silent or the board restarted)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("tests", nargs="*", type=int)
@@ -597,24 +958,39 @@ def main():
     parser.add_argument("--plug", default="http://192.168.178.169", help="Tasmota plug feeding the board (test 16)")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--soak", type=int, metavar="MINUTES", help="run the soak test instead")
+    parser.add_argument("--random", type=int, metavar="MINUTES", help="run the random test instead")
+    parser.add_argument("--seed", type=int, help="seed of the random test (default: from the clock)")
     args = parser.parse_args()
     if args.list:
         for i, t in enumerate(TESTS, 1):
             print(f"{i:2}  {t.__doc__}")
         return 0
     b = Bench(args.esp, args.evcc, args.sim_port, args.plug)
-    if args.soak:
+    if args.soak or args.random:
         try:
             prepare(b)
-            soak(b, args.soak)
+            if args.soak:
+                soak(b, args.soak)
+            else:
+                RandomRun(b, args.seed if args.seed is not None else int(time.time()) % 100000).run(args.random)
             print("PASS")
             return 0
         except (TestFailure, OSError) as err:
             print(f"FAIL: {err}")
             return 1
         finally:
-            b.sim("car off")
-            b.sim("pv 0")
+            try:
+                if b.plug:
+                    b.plug_set(True)
+                for c in ("silent off", "meter on", "dropicmax 0", "stopdelay 3", "house 0", "phases auto",
+                          "car off", "pv 0"):
+                    b.sim(c)
+                if b.lp() is None:
+                    b.evcc_start()
+                b.evcc_post("mode/pv")
+                b.evcc_post("phases/0")
+            except (OSError, TestFailure) as err:
+                print(f"    cleanup: {err}")
     results = []
     for n in args.tests or range(1, len(TESTS) + 1):
         test = TESTS[n - 1]
@@ -634,6 +1010,8 @@ def main():
             print(f"    FAIL: {err}")
         finally:
             try:
+                if test is test_board_power_loss:
+                    b.plug_set(True)  # never leave the board without power
                 b.sim("silent off")
                 b.sim("car off")
                 b.sim("pv 0")
