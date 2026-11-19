@@ -118,6 +118,10 @@ Die Schaltspiel-Zähler gibt es erst ab v1.2.0. Hat die Box vorher schon geschal
 
 Unter **Config** kann ein Hostname gesetzt werden. Dieser wird sowohl für WLAN als auch für Ethernet verwendet.
 
+### WLAN-Zugangsdaten löschen
+
+Unter **WiFi setup** löscht **Delete WiFi credentials** (mit Rückfrage) nur die gespeicherten WLAN-Zugangsdaten (SSID und Passwort) und startet neu. Einstellungen, Schaltspiel-Zähler und Ereignisprotokoll bleiben erhalten. Danach ist das Board über LAN erreichbar oder, ohne LAN, über seinen Setup-Access-Point `<hostname>-setup` unter `http://192.168.4.1`.
+
 ### WLAN bei aktivem LAN
 
 Wenn Ethernet Link + IP hat, wird WLAN automatisch deaktiviert. Fällt Ethernet weg, wird WLAN wieder aktiviert.
@@ -139,6 +143,10 @@ Damit werden die Debug-Logs parallel zur seriellen Konsole über Telnet ausgegeb
 - alternativ: `nc <IP_DER_BOX> 23`
 
 Bei deaktiviertem Modbus wird Telnet-Debug automatisch deaktiviert.
+
+### Register der Wallbox ansehen
+
+Ein eigenes Debug-Menü gibt es nicht (mehr). Die wichtigen Register stehen auf der **Statusseite** (Zustand, Ströme, Ladestrom, Fehler, Zähler); was im Hintergrund passiert, zeigt **Telnet-Debug**. Einzelne Register lassen sich über **Port 502** lesen: bei der Heidelberg mit jedem Modbus-TCP-Client (z. B. `mbpoll -m tcp -a 1 -0 -t 3 -r 5 -c 1 <IP_DER_BOX>` für Register 5, den Ladezustand), bei der ABL eMH1 als Modbus ASCII über TCP, z. B. `printf ':010300040001F7\r\n' | nc -q1 <IP_DER_BOX> 502` (Status, Register 0x0004). Dabei zählt die Grenze von 3 Verbindungen; evcc muss eine davon behalten.
 
 ### Ausfall von evcc (Watchdog)
 

@@ -383,18 +383,6 @@ static void sendEnergyRow(std::string &response, const char *name, uint32_t wh)
           (unsigned long)(tenthKwh / 10), (unsigned long)(tenthKwh % 10), (unsigned long)wh);
 }
 
-static void sendDebugForm(std::string &response, const std::string &slaveId, const std::string &reg, const std::string &function, const std::string &count)
-{
-  response += "<form method=\"post\"><table>";
-  appendf(response, "<tr><td><label for=\"slave\">Slave ID</label></td><td><input type=\"number\" min=\"0\" max=\"247\" id=\"slave\" name=\"slave\" value=\"%s\"></td></tr>", escapeHtml(slaveId).c_str());
-  appendf(response, "<tr><td><label for=\"func\">Function</label></td><td><select id=\"func\" name=\"func\" data-value=\"%s\">", escapeHtml(function).c_str());
-  response += "<option value=\"1\">01 Read Coils</option><option value=\"2\">02 Read Discrete Inputs</option><option value=\"3\">03 Read Holding Register</option><option value=\"4\">04 Read Input Register</option></select></td></tr>";
-  appendf(response, "<tr><td><label for=\"reg\">Register</label></td><td><input type=\"number\" min=\"0\" max=\"65535\" id=\"reg\" name=\"reg\" value=\"%s\"></td></tr>", escapeHtml(reg).c_str());
-  appendf(response, "<tr><td><label for=\"count\">Count</label></td><td><input type=\"number\" min=\"0\" max=\"65535\" id=\"count\" name=\"count\" value=\"%s\"></td></tr>", escapeHtml(count).c_str());
-  response += "</table><button class=\"r\">Send</button></form><p></p>";
-  response += "<script>(function(){var s=document.querySelectorAll('select[data-value]');for(var i=0;i<s.length;i++){var d=s[i];var o=d.querySelector(\"option[value='\"+d.dataset.value+\"']\");if(o){o.selected=true;}}})();</script>";
-}
-
 static esp_err_t handleRootGet(httpd_req_t *req)
 {
   dbgln("[webserver] GET /");
@@ -421,10 +409,8 @@ static esp_err_t handleRootGet(httpd_req_t *req)
   }
   sendButton(body, "Status", "/status");
   sendButton(body, "Config", "/config");
-  sendButton(body, "Debug", "/debug");
   sendButton(body, "Firmware update", "/update");
   sendButton(body, "WiFi setup", "/wifi-setup");
-  sendButton(body, "WiFi reset", "/wifi", "r");
   sendButton(body, "Reboot", "/reboot", "r");
   sendResponseTrailer(body);
   sendHtml(req, body);
@@ -963,39 +949,6 @@ static esp_err_t handle3pPost(httpd_req_t *req)
   return ESP_OK;
 }
 
-static esp_err_t handleDebugGet(httpd_req_t *req)
-{
-  dbgln("[webserver] GET /debug");
-  std::string body;
-  sendResponseHeader(body, "Debug");
-  sendDebugForm(body, "1", "1", "3", "1");
-  sendButton(body, "Back", "/");
-  sendResponseTrailer(body);
-  sendHtml(req, body);
-  return ESP_OK;
-}
-
-static esp_err_t handleDebugPost(httpd_req_t *req)
-{
-  dbgln("[webserver] POST /debug");
-  std::vector<KeyValue> params;
-  if (!readForm(req, params)) return ESP_FAIL; // closes the connection
-  std::string slaveId = findParam(params, "slave", "1");
-  std::string reg = findParam(params, "reg", "1");
-  std::string func = findParam(params, "func", "3");
-  std::string count = findParam(params, "count", "1");
-
-  std::string body;
-  sendResponseHeader(body, "Debug");
-  body += "<pre>Direct RTU requests via Web UI are currently disabled in the native version.</pre>";
-
-  sendDebugForm(body, slaveId, reg, func, count);
-  sendButton(body, "Back", "/");
-  sendResponseTrailer(body);
-  sendHtml(req, body);
-  return ESP_OK;
-}
-
 static esp_err_t handleUpdateGet(httpd_req_t *req)
 {
   dbgln("[webserver] GET /update");
@@ -1112,9 +1065,12 @@ static esp_err_t handleWifiGet(httpd_req_t *req)
 {
   dbgln("[webserver] GET /wifi");
   std::string body;
-  sendResponseHeader(body, "WiFi reset");
-  body += "<p class=\"e\">This will delete the stored WiFi config<br/>and restart the ESP in AP mode.<br/> Are you sure?</p>";
-  sendButton(body, "Back", "/");
+  sendResponseHeader(body, "Delete WiFi credentials");
+  body += "<p class=\"e\">This deletes only the stored WiFi credentials (SSID and password) and restarts the board.<br/>"
+          "Settings, contactor counters and the event log stay.<br/>"
+          "Afterwards the board is reachable via LAN, or without LAN via its setup access point "
+          "(&lt;hostname&gt;-setup, http://192.168.4.1).<br/>Are you sure?</p>";
+  sendButton(body, "Back", "/wifi-setup");
   body += "<p></p><form method=\"post\"><button class=\"r\">Yes, do it!</button></form>";
   sendResponseTrailer(body);
   sendHtml(req, body);
@@ -1132,8 +1088,8 @@ static esp_err_t handleWifiPost(httpd_req_t *req)
   dbgln("[webserver] scheduled wifi config erase on next boot");
 
   std::string body;
-  sendResponseHeader(body, "WiFi reset");
-  body += "<p>WiFi config will be erased after reboot. Rebooting...</p>";
+  sendResponseHeader(body, "Delete WiFi credentials");
+  body += "<p>The WiFi credentials will be deleted after the restart. Rebooting...</p>";
   sendResponseTrailer(body);
   sendHtml(req, body);
   eventLog(EventType::RestartRequested, (uint8_t)RestartSource::WifiSettings);
@@ -1206,6 +1162,8 @@ static esp_err_t handleWifiSetupGet(httpd_req_t *req)
   } else {
     sendButton(body, "WLAN scannen", "/wifi-scan");
   }
+  // rarely needed and destructive: here, not on the start page
+  sendButton(body, "Delete WiFi credentials", "/wifi", "r");
   sendButton(body, "Back", "/");
   sendResponseTrailer(body);
   sendHtml(req, body);
@@ -1360,8 +1318,6 @@ void setupPages(PhaseSwitch *phaseSwitch, Config *config)
   registerUri("/cycles", HTTP_POST, handleCyclesPost);
   registerUri("/1p", HTTP_POST, handle1pPost);
   registerUri("/3p", HTTP_POST, handle3pPost);
-  registerUri("/debug", HTTP_GET, handleDebugGet);
-  registerUri("/debug", HTTP_POST, handleDebugPost);
   registerUri("/update", HTTP_GET, handleUpdateGet);
   registerUri("/update", HTTP_POST, handleUpdatePost);
   registerUri("/wifi", HTTP_GET, handleWifiGet);
