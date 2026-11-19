@@ -559,11 +559,29 @@ def test_phases_in_fault(b):
         b.wait(lambda: "Running" in b.esp_switch_state(), 60, "board back")
 
 
+def test_box_reset_at_switch_start(b):
+    """Box restarts right at the switch start: the switch waits for it, no fault"""
+    b.sim("car off")
+    b.wait(lambda: b.esp_switch_state() in ("1P Running", "3P Running"), 30, "idle")
+    target = 3 if b.esp_switch_state()[0] == "1" else 1
+    b.sim("reset")  # silent for the boot delay (5.4 s)
+    b.esp_post(f"/{target}p")
+    b.check(not b.sim_state()["answering"], "the box answered already: the switch did not start while it restarted")
+    b.wait(lambda: b.esp_switch_state() == f"{target}P Running" or "Fault" in b.esp_switch_state(), 60,
+           f"{target}P Running")
+    st = b.esp_status()
+    b.check("none" in st.get("Safety Fault", ""), f"fault: {st.get('Safety Fault')}")
+    b.check(b.sim_state()["powered_phases"] == target, f"simulator not on {target}p")
+    b.sim("pv 9000")
+    b.sim("car on")
+    b.wait(lambda: b.charging_on(3), 180, "charging on 3p afterwards")
+
+
 TESTS = [test_bridge, test_pv_charging, test_switch_up, test_switch_down, test_web_switch,
          test_no_e0_for_evcc, test_restart_charging, test_evcc_watchdog, test_wallbox_silent, test_box_reset,
          test_no_meter_switch, test_icmax_lost_at_switch, test_box_reset_in_delay,
          test_icmax_above_box_limit, test_ota_charging, test_board_power_loss,
-         test_bridge_flood, test_phases_in_fault]
+         test_bridge_flood, test_phases_in_fault, test_box_reset_at_switch_start]
 
 
 def uptime_s(st):

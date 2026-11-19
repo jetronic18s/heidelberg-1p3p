@@ -971,7 +971,10 @@ void AblEmh1::startSwitch()
   _stepSinceMs = now;
   _zeroSinceMs = 0;
   _lastFixMs = now;
-  if (!writeReg(0x0014, 0x03E8)) enterFault(0xE205, "wallbox not answering at the switch start");
+  // Nothing is switched yet: if the box does not answer (e.g. it restarts,
+  // silent for ~5 s), the Stopping step writes 03E8 again until the box shows
+  // it, and gives up after STOP_TIMEOUT_MS.
+  if (!writeReg(0x0014, 0x03E8)) ESP_LOGW(TAG, "wallbox not answering at the switch start, retrying");
 }
 
 void AblEmh1::switchStep()
@@ -1020,7 +1023,11 @@ void AblEmh1::switchStep()
         _zeroSinceMs = 0;
       }
       if (_sw == Sw::Stopping && now - _stepSinceMs > STOP_TIMEOUT_MS) {
-        enterFault(0xE201, "current did not drop to 0 before the switch");
+        if (_silent) {
+          enterFault(0xE205, "wallbox not answering at the switch start");
+        } else {
+          enterFault(0xE201, "current did not drop to 0 before the switch");
+        }
       }
       return;
     case Sw::Locking:

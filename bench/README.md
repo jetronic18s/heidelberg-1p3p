@@ -351,14 +351,14 @@ evcc-abl (port 7071) ──ASCII over TCP:502──▶ ESP32 bench board (ABL mo
   host = board, port 502), own database:
   `./evcc-abl-0.319.0 --config abl/evcc.yaml --database abl/evcc.db
   --disable-auth --disable-onboarding`. Never run it without `--database`.
-- **Tests:** `bench/abl_test.py [--esp <board>] [numbers]`, 18 tests (bridge,
+- **Tests:** `bench/abl_test.py [--esp <board>] [numbers]`, 19 tests (bridge,
   charging, switching both ways under load, evcc never seeing E0, restart
   while charging, evcc watchdog, silent box, box restart, box without meter,
   03E8 lost at the switch, box restart in the switch delay, Icmax above the
   box limit, OTA while charging, board power loss while charging, bridge
-  flooded with unknown reads, 0x0036 in a fault; test 16 switches the
-  Tasmota plug that feeds the board, `--plug`; `--soak <minutes>` runs a PV
-  sine curve instead). After every test
+  flooded with unknown reads, 0x0036 in a fault, box restart at the switch
+  start; test 16 switches the Tasmota plug that feeds the board, `--plug`;
+  `--soak <minutes>` runs a PV sine curve instead). After every test
   `e0_under_load` must be unchanged.
 - **Random test:** `bench/abl_test.py --random <minutes> [--seed N]` fires a
   random event every 5-60 s (PV and house load, car unplugged, car slow to
