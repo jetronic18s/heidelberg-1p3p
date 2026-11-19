@@ -24,6 +24,7 @@
         ChargeResumed,
         SwitchAborted,      // a = from, b = to, c = SwitchSource
         SettingNotSaved,    // value = esp_err_t; once per boot
+        CycleBaseSet,       // a = 1 (1p on), 3 (3p on) or 0 (phase switches), value = start value
     };
 
     enum class RestartSource : uint8_t { WebPage = 1, FirmwareUpdate, WifiSettings };

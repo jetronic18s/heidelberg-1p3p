@@ -75,7 +75,7 @@ Für die Fehlersuche besonders nützlich:
 | ----- | -------- | --------- |
 | `Phase switches` | `12 since power-on, last 1p to 3p 14 min ago, took 36 s` | Umschaltungen seit dem letzten Einschalten (zählt über Neustarts und OTA-Updates hinweg); zeigt, ob evcc ständig umschaltet. Eine gemerkte Anforderung erscheint als `pending: 3p` |
 | `Contactors` | `1p relay on / feedback on, 3p relay off / feedback off` | Sollzustand der Relais und Rückmeldung der Hilfskontakte; passen sie nicht zusammen, stimmt etwas mit Schütz oder Verdrahtung nicht |
-| `Contactor cycles` | `1p 412x on, 3p 405x on, 790 phase switches (since v1.2.0)` | Einschaltungen je Schütz und Umschaltungen insgesamt, bleiben auch über einen Stromausfall erhalten (Verschleiß der Schütze). Gezählt wird ab v1.2.0 |
+| `Contactor cycles` | `1p 412x on, 3p 405x on, 790 phase switches (since v1.2.0)` | Einschaltungen je Schütz und Umschaltungen insgesamt, bleiben auch über einen Stromausfall erhalten (Verschleiß der Schütze). Gezählt wird ab v1.2.0; mit Startwerten (siehe Config) steht dort `(incl. start values)` |
 | `evcc` | `last request 2.8 s ago, 0 timeouts since power-on` | letzte Anfrage von evcc und wie oft der Watchdog den Failsafe-Strom gesetzt hat |
 | `evcc client` | `192.168.178.9, 1 connected` | wer zuletzt verbunden war: so fällt eine zweite evcc-Instanz auf |
 | `Wallbox` | `ok, last answer 0.5 s ago, 0/110 errors (last minute)` | Verbindung zur Wallbox: letzte Antwort, Fehler in der letzten Minute. Im Fehlerfall `not responding for 75 s (timeout)` |
@@ -109,6 +109,10 @@ Unter **Config** kann zwischen DHCP und statischer IP gewechselt werden – sowo
 ### Zeitserver (NTP)
 
 Unter **Config** kann der NTP-Server eingestellt werden (Hostname oder IPv4-Adresse), Vorgabe ist `pool.ntp.org`; ein leeres Feld setzt wieder die Vorgabe. Bei statischer IP muss ein DNS-Server eingetragen sein, sonst lässt sich `pool.ntp.org` nicht auflösen; alternativ einen NTP-Server per IP-Adresse eintragen. Die Uhrzeit (deutsche Zeit mit Sommerzeit) steht unter **System** auf der Statusseite.
+
+### Schaltspiele nachtragen
+
+Die Schaltspiel-Zähler gibt es erst ab v1.2.0. Hat die Box vorher schon geschaltet, lassen sich unter **Config** im Abschnitt *Contactor cycles: start values* Startwerte eintragen (z. B. geschätzt): Einschaltungen des 1p- und des 3p-Schützes und Umschaltungen, je 0–10.000.000. Die Statusseite zeigt dann Zähler plus Startwert mit dem Zusatz `(incl. start values)`; die Zähler selbst bleiben unverändert. Jede Änderung landet im Ereignisprotokoll (`start value set on the web page: …`). Bei der ABL eMH1 (Variante B) zählt K1 als 3p-Schütz. Startwerte und Zähler überstehen OTA-Updates und einen Flash ohne Löschen; erst ein Löschen des Flash setzt beide auf 0.
 
 ### Hostname
 

@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1392,6 +1393,47 @@ def test_config_survives_restart(b):
     b.check_log(allowed=ALLOWED_ON_RESTART)
 
 
+def post_cycle_base(esp, values):
+    """POST /cycles with (1p, 3p, switches) as text; the redirect target"""
+    data = urllib.parse.urlencode({"c1p": values[0], "c3p": values[1], "csw": values[2]}).encode()
+    req = urllib.request.Request(esp + "/cycles", data=data, method="POST")
+    return urllib.request.urlopen(req, timeout=5).geturl()
+
+
+def test_cycle_start_values(b):
+    """Contactor cycle start values: added to the counters, logged, checked, kept over a restart"""
+    before = b.esp_cycles()
+    if not before:
+        raise TestFailure("no contactor cycles on the status page")
+    try:
+        post_cycle_base(b.esp, (100, 2000, 30000))
+        got = b.esp_cycles()
+        b.note(f"counters {before}, with start values {got}")
+        if got != (before[0] + 100, before[1] + 2000, before[2] + 30000):
+            raise TestFailure(f"start values not added: {before} -> {got}")
+        if "(incl. start values)" not in b.esp_status_page():
+            raise TestFailure("no '(incl. start values)' on the status page")
+        events = [e for e in b.esp_events()[:3] if "start value set on the web page" in e]
+        if len(events) != 3:
+            raise TestFailure(f"expected 3 start value events: {b.esp_events()[:3]}")
+        for bad in (("10000001", "0", "0"), ("-1", "0", "0"), ("abc", "0", "0"), ("", "0", "0"), ("1 ", "0", "0")):
+            if "err=cycles" not in post_cycle_base(b.esp, bad):
+                raise TestFailure(f"invalid start value accepted: {bad}")
+        if b.esp_cycles() != got:
+            raise TestFailure(f"an invalid start value changed the counters: {b.esp_cycles()}")
+        b.esp_reboot()
+        b.wait_esp_running()
+        after = b.esp_cycles()
+        # the restart switches a relay on again, which counts
+        if not after or after[2] != got[2] or after[0] < got[0] or after[1] < got[1]:
+            raise TestFailure(f"start values lost in the restart: {got} -> {after}")
+    finally:
+        post_cycle_base(b.esp, (0, 0, 0))
+    final = b.esp_cycles()
+    if final[2] != before[2] or "(since v1.2.0)" not in b.esp_status_page():
+        raise TestFailure(f"start values 0 do not give the counters back: {before} -> {final}")
+
+
 TESTS = [
     test_boot, test_pv_charging, test_auto_1p, test_auto_3p, test_manual_switch,
     test_current_after_switch, test_switch_without_evcc, test_switch_while_disabled,
@@ -1403,6 +1445,7 @@ TESTS = [
     test_write_multiple_phases, test_concurrent_rtu_and_status, test_clear_event_log,
     test_charge_pause, test_restart_during_switch, test_web_robustness,
     test_silent_during_switch, test_late_answers, test_config_survives_restart,
+    test_cycle_start_values,
 ]
 
 # tests that end in a safety fault on purpose

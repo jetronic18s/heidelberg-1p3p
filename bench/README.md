@@ -274,6 +274,7 @@ known problem.
 | 34 | Wallbox silent during a switch | while charging on 3p the wallbox stops answering, then the web page requests 1p: after 60 s the board gives the switch up (`phase switch 3p to 1p (web page) given up`), no safety fault, the contactors stay on 3p; once the wallbox answers again evcc charges on 3p |
 | 35 | Late wallbox answers | while charging on 3p the simulated wallbox answers the next 60 requests late (`LATE="<ms> <jitter>"`, default 485–515 ms, past the 500 ms timeout): the board does not restart or crash, evcc charges on 3p again, and evcc never sees a value of another request (`invalid status`, `implausible`, `charge power` 1–99 W); `exception '4'` and timeouts are allowed. Answers up to 700 ms after the request are covered, RTU cannot tell later ones apart |
 | 36 | Config survives a restart | a valid switch delay (current value ± 1 s) is saved without `err=`, survives a reboot, and is restored afterwards; no `a setting could not be saved` event |
+| 37 | Contactor cycle start values | `POST /cycles` with 100/2000/30000: the status page shows counters plus start values with `(incl. start values)`, 3 events `start value set on the web page`; too large, negative, non-numeric and empty values give `err=cycles` and change nothing; the values survive a reboot; 0/0/0 gives the plain counters back with `(since v1.2.0)` |
 
 ### Known problems
 
@@ -351,13 +352,13 @@ evcc-abl (port 7071) ──ASCII over TCP:502──▶ ESP32 bench board (ABL mo
   host = board, port 502), own database:
   `./evcc-abl-0.319.0 --config abl/evcc.yaml --database abl/evcc.db
   --disable-auth --disable-onboarding`. Never run it without `--database`.
-- **Tests:** `bench/abl_test.py [--esp <board>] [numbers]`, 19 tests (bridge,
+- **Tests:** `bench/abl_test.py [--esp <board>] [numbers]`, 20 tests (bridge,
   charging, switching both ways under load, evcc never seeing E0, restart
   while charging, evcc watchdog, silent box, box restart, box without meter,
   03E8 lost at the switch, box restart in the switch delay, Icmax above the
   box limit, OTA while charging, board power loss while charging, bridge
   flooded with unknown reads, 0x0036 in a fault, box restart at the switch
-  start; test 16 switches the Tasmota plug that feeds the board, `--plug`;
+  start, contactor cycle start values; test 16 switches the Tasmota plug that feeds the board, `--plug`;
   `--soak <minutes>` runs a PV sine curve instead). After every test
   `e0_under_load` must be unchanged.
 - **Random test:** `bench/abl_test.py --random <minutes> [--seed N]` fires a

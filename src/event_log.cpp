@@ -237,6 +237,10 @@ static std::string eventText(const EventEntry &e)
       snprintf(buf, sizeof(buf), "a setting could not be saved (%s), the old value stays",
                esp_err_to_name((esp_err_t)e.value));
       return buf;
+    case EventType::CycleBaseSet:
+      snprintf(buf, sizeof(buf), "start value set on the web page: %lu %s", (unsigned long)e.value,
+               e.a == 1 ? "1p contactor cycles" : e.a == 3 ? "3p contactor cycles" : "phase switches");
+      return buf;
   }
   return "unknown event";
 }

@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BENCH_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "evcc_testbench")
@@ -577,11 +578,44 @@ def test_box_reset_at_switch_start(b):
     b.wait(lambda: b.charging_on(3), 180, "charging on 3p afterwards")
 
 
+def abl_cycles(b):
+    m = re.search(r"1p (\d+)x on, 3p (\d+)x on, (\d+) phase switches", b.esp_status().get("Contactor cycles", ""))
+    return tuple(int(v) for v in m.groups()) if m else None
+
+
+def post_cycle_base(b, values):
+    data = urllib.parse.urlencode({"c1p": values[0], "c3p": values[1], "csw": values[2]}).encode()
+    req = urllib.request.Request(f"http://{b.esp}/cycles", data=data, method="POST")
+    return urllib.request.urlopen(req, timeout=5).geturl()
+
+
+def test_cycle_start_values(b):
+    """Contactor cycle start values: added to the counters, logged, invalid values refused"""
+    before = abl_cycles(b)
+    b.check(before is not None, "no contactor cycles on the status page")
+    try:
+        post_cycle_base(b, (100, 2000, 30000))
+        got = abl_cycles(b)
+        b.note(f"counters {before}, with start values {got}")
+        b.check(got == (before[0] + 100, before[1] + 2000, before[2] + 30000), f"start values not added: {got}")
+        b.check("(incl. start values)" in b.esp_status().get("Contactor cycles", ""), "no '(incl. start values)'")
+        b.check(sum("start value set on the web page" in e for e in b.esp_events()[:3]) == 3,
+                f"expected 3 start value events: {b.esp_events()[:3]}")
+        for bad in (("10000001", "0", "0"), ("-1", "0", "0"), ("abc", "0", "0"), ("", "0", "0")):
+            b.check("err=cycles" in post_cycle_base(b, bad), f"invalid start value accepted: {bad}")
+        b.check(abl_cycles(b) == got, f"an invalid start value changed the counters: {abl_cycles(b)}")
+    finally:
+        post_cycle_base(b, (0, 0, 0))
+    b.check(abl_cycles(b) == before, f"start values 0 do not give the counters back: {abl_cycles(b)}")
+    b.check("(since v1.2.0)" in b.esp_status().get("Contactor cycles", ""), "no '(since v1.2.0)' after reset")
+
+
 TESTS = [test_bridge, test_pv_charging, test_switch_up, test_switch_down, test_web_switch,
          test_no_e0_for_evcc, test_restart_charging, test_evcc_watchdog, test_wallbox_silent, test_box_reset,
          test_no_meter_switch, test_icmax_lost_at_switch, test_box_reset_in_delay,
          test_icmax_above_box_limit, test_ota_charging, test_board_power_loss,
-         test_bridge_flood, test_phases_in_fault, test_box_reset_at_switch_start]
+         test_bridge_flood, test_phases_in_fault, test_box_reset_at_switch_start,
+         test_cycle_start_values]
 
 
 def uptime_s(st):

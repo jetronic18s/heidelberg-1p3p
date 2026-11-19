@@ -710,9 +710,68 @@ static esp_err_t handleConfigGet(httpd_req_t *req)
   body += "function updateNetMode(){var w=document.querySelector('input[name=\\\"wifimode\\\"]:checked');var e=document.querySelector('input[name=\\\"ethmode\\\"]:checked');toggleRows('wifi',w&&w.value==='static');if(e){toggleRows('eth',e.value==='static');}}";
   body += "var radios=document.querySelectorAll('input[name=\\\"wifimode\\\"],input[name=\\\"ethmode\\\"]');for(var i=0;i<radios.length;i++){radios[i].addEventListener('change',updateNetMode);}var m=document.querySelector('input[name=\\\"modbus\\\"]');if(m){m.addEventListener('change',updateDebugOptions);}updateNetMode();updateDebugOptions();</script>";
   body += "<button class=\"r\">Save</button></form><p></p>";
+
+  // own form: the start values are not part of the settings above
+  {
+    const CycleBase base = cycleCounterBase();
+    body += "<form method=\"post\" action=\"/cycles\"><p><b>Contactor cycles: start values</b></p>";
+    body += "<p style=\"font-size:0.9em;opacity:0.8;\">Schaltspiele vor dem Zaehlbeginn (v1.2.0), z. B. geschaetzt. "
+            "Sie werden auf der Statusseite zu den gezaehlten addiert; die Zaehler selbst bleiben unveraendert.</p>";
+    if (err == "cycles") {
+      appendf(body, "<p class=\"e\">Ungueltiger Startwert (0-%lu).</p>", (unsigned long)CYCLE_BASE_MAX);
+    }
+    body += "<table>";
+    const struct { const char *id; const char *label; uint32_t value; } rows[] = {
+      {"c1p", "1p contactor on", base.on1p},
+      {"c3p", "3p contactor on", base.on3p},
+      {"csw", "Phase switches", base.switches},
+    };
+    for (const auto &row : rows) {
+      appendf(body, "<tr><td><label for=\"%s\">%s</label></td><td><input type=\"number\" min=\"0\" max=\"%lu\" "
+                    "id=\"%s\" name=\"%s\" value=\"%lu\"></td></tr>",
+              row.id, row.label, (unsigned long)CYCLE_BASE_MAX, row.id, row.id, (unsigned long)row.value);
+    }
+    appendf(body, "</table><p style=\"font-size:0.9em;opacity:0.8;\">Gezaehlt bisher inkl. Startwerten: %s</p>",
+            cycleCounterText().c_str());
+    body += "<button class=\"r\">Save start values</button></form><p></p>";
+  }
   sendButton(body, "Back", "/");
   sendResponseTrailer(body);
   sendHtml(req, body);
+  return ESP_OK;
+}
+
+static bool parseCycleBase(const std::vector<KeyValue> &params, const char *key, uint32_t &out)
+{
+  if (!hasParam(params, key)) return false;
+  const std::string text = findParam(params, key);
+  char *end = nullptr;
+  const unsigned long value = strtoul(text.c_str(), &end, 10);
+  if (text.empty() || text.size() > 8 || text[0] < '0' || text[0] > '9' || *end != '\0' || value > CYCLE_BASE_MAX) {
+    return false;
+  }
+  out = (uint32_t)value;
+  return true;
+}
+
+static esp_err_t handleCyclesPost(httpd_req_t *req)
+{
+  dbgln("[webserver] POST /cycles");
+  std::vector<KeyValue> params;
+  if (!readForm(req, params)) return ESP_FAIL; // closes the connection
+  CycleBase base;
+  if (!parseCycleBase(params, "c1p", base.on1p) || !parseCycleBase(params, "c3p", base.on3p)
+      || !parseCycleBase(params, "csw", base.switches)) {
+    redirect(req, "/config?err=cycles");
+    return ESP_OK;
+  }
+  const CycleBase before = cycleCounterBase();
+  const bool ok = cycleCounterSetBase(base);
+  const CycleBase now = cycleCounterBase();
+  if (now.on1p != before.on1p) eventLog(EventType::CycleBaseSet, 1, 0, 0, now.on1p);
+  if (now.on3p != before.on3p) eventLog(EventType::CycleBaseSet, 3, 0, 0, now.on3p);
+  if (now.switches != before.switches) eventLog(EventType::CycleBaseSet, 0, 0, 0, now.switches);
+  redirect(req, ok ? "/config" : "/config?err=save");
   return ESP_OK;
 }
 
@@ -1298,6 +1357,7 @@ void setupPages(PhaseSwitch *phaseSwitch, Config *config)
   registerUri("/reboot", HTTP_POST, handleRebootPost);
   registerUri("/config", HTTP_GET, handleConfigGet);
   registerUri("/config", HTTP_POST, handleConfigPost);
+  registerUri("/cycles", HTTP_POST, handleCyclesPost);
   registerUri("/1p", HTTP_POST, handle1pPost);
   registerUri("/3p", HTTP_POST, handle3pPost);
   registerUri("/debug", HTTP_GET, handleDebugGet);
