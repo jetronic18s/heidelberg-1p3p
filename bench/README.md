@@ -323,3 +323,48 @@ Not automated, because they need a hand on the hardware:
   seconds after the unlock, energy counter saved on lock and lost on power
   loss. The status 1 and odd voltages a real Heidelberg reports for a moment
   right after power-on are not simulated.
+
+## ABL eMH1 bench
+
+The board can also drive an ABL eMH1 (model "ABL eMH1" on the config page,
+see `docs/abl-emh1-design.md`). Its bench is separate from the Heidelberg
+one: an own simulator, an own evcc and an own test script.
+
+```
+evcc-abl (port 7071) ──ASCII over TCP:502──▶ ESP32 bench board (ABL mode) ──RS485 38400 8E1──▶ USB adapter = scripts/abl_sim.py
+```
+
+- **Board:** config page, Wallbox model "ABL eMH1", restart. Wiring as for
+  the Heidelberg bench: relay 2 plays the contactor K1 (L2/L3), its NC
+  contact on input 2 the auxiliary contact; relay 1 and input 1 are unused.
+- **Simulator:** `python3 -I scripts/abl_sim.py --port /dev/ttyUSB0
+  --esp-url http://<board>/ --grid-file ../evcc_testbench/abl/grid_power`.
+  Timings as measured with a real box and a car (see `docs/abl-emh1.md`):
+  10 s sleep, 5.4 s boot, B2 at once and 0 A after 3 s on a stop, a car that
+  resumes about 9 s after A1A1. Topology B (default): the box stays powered,
+  the board's 3p feedback switches L2/L3. Extra commands: `reset` (the box
+  restarts, Icmax back to 16 A); the JSON counts `cuts_under_load` (L2/L3
+  changed under load) and `e0_under_load` (E0 while current flowed).
+- **evcc:** `../evcc_testbench/evcc-abl-0.319.0` (evcc 0.319.0 with the
+  Heidelberg patch and the ABL phase patch, register 0x0036), config
+  `../evcc_testbench/abl/evcc.yaml` (`template: abl`, `modbus: rs485tcpip`,
+  host = board, port 502), own database:
+  `./evcc-abl-0.319.0 --config abl/evcc.yaml --database abl/evcc.db
+  --disable-auth --disable-onboarding`. Never run it without `--database`.
+- **Tests:** `bench/abl_test.py [--esp <board>] [numbers]`, 18 tests (bridge,
+  charging, switching both ways under load, evcc never seeing E0, restart
+  while charging, evcc watchdog, silent box, box restart, box without meter,
+  03E8 lost at the switch, box restart in the switch delay, Icmax above the
+  box limit, OTA while charging, board power loss while charging, bridge
+  flooded with unknown reads, 0x0036 in a fault; test 16 switches the
+  Tasmota plug that feeds the board, `--plug`; `--soak <minutes>` runs a PV
+  sine curve instead). After every test
+  `e0_under_load` must be unchanged.
+- **Real box:** `bench/abl_probe.py` reads (and writes a few tested values
+  to) a box on the USB adapter; `bench/abl_car_test.py` logs a box with a car
+  and a Tasmota plug as reference meter, with a hard 10 A limit. Never put
+  the board and the USB adapter on the bus with the box at the same time as
+  masters.
+
+The Heidelberg bench (`start.sh`, `bench_test.py`) needs the board back in
+Heidelberg mode and `scripts/heidelberg_sim.py` on the adapter.
