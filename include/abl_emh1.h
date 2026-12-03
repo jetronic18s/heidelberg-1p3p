@@ -141,7 +141,7 @@
             std::atomic<uint32_t> _switchCount{0};
             std::atomic<uint32_t> _lastSwitchMs{0};      // duration of the last switch
             std::atomic<uint32_t> _lastSwitchAtMs{0};
-            std::atomic<uint32_t> _delayEndMs{0};        // end of the switch delay (web page countdown)
+            std::atomic<uint32_t> _delayEndMs{0};        // end of the switch delay, for the web page countdown
             uint8_t _swFrom = 1, _swTo = 1, _swSource = 0;
             uint32_t _swStartMs = 0, _stepSinceMs = 0, _zeroSinceMs = 0, _feedbackSinceMs = 0;
             uint32_t _mismatchSinceMs = 0;
