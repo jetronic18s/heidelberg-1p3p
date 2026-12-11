@@ -137,8 +137,12 @@ before the switch** (C2 or B2, never E0), because evcc's `Status()` writes
 switch. evcc's writes to 0x0014 are held and applied at the end, like
 `_currentWrittenDuringSwitch`; writes to 0x0005 are dropped while switching.
 
-Restart (`Restarting`): write Icmax `03E8` and `E0E0` before the restart; after
-boot `A1A1` and the cached Icmax, like the Heidelberg boot cache.
+Restart (`Restarting`): write Icmax `03E8` and `E0E0` before the restart.
+After boot the ESP32 writes `03E8` and keeps it until evcc writes a current;
+it does not write `A1A1` itself. The box stays in E0 until evcc's `Status()`
+sees E0 and releases it with `A1A1` (seen with the real box and K1,
+2026-12-11). Without evcc the box stays locked, which changes nothing since
+Icmax is off anyway.
 
 ## 4. Phases for evcc: virtual register 0x0036
 
