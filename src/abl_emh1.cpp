@@ -903,7 +903,14 @@ bool AblEmh1::chargingNow()
   // current is 0 (measured: 6.2 A still flowing), so wait a fixed time after
   // the last C state.
   const Block &fw = _blocks[B_FIRMWARE];
-  const bool hasMeter = fw.atMs != 0 && (fw.data[3] & 0x20) != 0;
+  // A box with a meter may still read 03E8 on all phases: after its RCD
+  // tripped the meter was gone (state C3, flags 0040) while the car drew
+  // 4 kW (car test 2026-12-11). 03E8 means "no measurement", not 0 A.
+  bool meterReads = false;
+  for (int i = 0; i < 3; i++) {
+    if (word(st.data + 4 + 2 * i) != 0x03E8) meterReads = true;
+  }
+  const bool hasMeter = fw.atMs != 0 && (fw.data[3] & 0x20) != 0 && meterReads;
   const uint32_t lastC = _lastCMs;
   if (!hasMeter && lastC != 0 && nowMs() - lastC < NO_METER_STOP_WAIT_MS) return true;
   for (int i = 0; i < 3; i++) {
