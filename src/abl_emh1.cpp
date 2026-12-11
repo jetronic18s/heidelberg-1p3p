@@ -493,9 +493,15 @@ bool AblEmh1::cachedRead(uint16_t reg, uint16_t count, uint8_t *data, size_t &le
   // outlet with A1A1) nor the 03E8 the switch wrote (Enabled() would read
   // false). In a fault it gets an error state.
   const Sw sw = _sw;
-  if (sw == Sw::Running) return true;
   uint8_t state = 0;
-  if (sw == Sw::Fault) {
+  if (sw == Sw::Running) {
+    // right after a switch the box passes A1 before it sees the car again:
+    // evcc would take that for "car disconnected" (new session, mode reset)
+    if (!settling(nowMs())) return true;
+    std::lock_guard<std::mutex> lock(_dataMutex);
+    if (_blocks[B_STATUS].data[1] != 0xA1) return true;
+    state = _stateBeforeSwitch;
+  } else if (sw == Sw::Fault) {
     state = 0xF2;
   } else if (sw != Sw::Restarting) {
     state = _stateBeforeSwitch;
@@ -822,6 +828,9 @@ static constexpr uint32_t FAULT_STOP_WAIT_MS = 5000;
 static constexpr uint32_t NO_METER_STOP_WAIT_MS = 5000;
 // after E0 is confirmed, before K1 switches: the box's contactor has opened
 static constexpr uint32_t E0_SETTLE_MS = 1000;
+// after a switch with a car: how long a passing A1 is hidden from evcc (the
+// car was seen again 1-4 s after A1A1 in the car test 2026-12-11)
+static constexpr uint32_t SETTLE_MS = 10000;
 static constexpr uint32_t FIX_INTERVAL_MS = 1000;
 // the box takes E0 a moment after acknowledging it (a status read right after
 // the write still shows A1, measured): no "E0 lost" correction before this
@@ -963,9 +972,13 @@ void AblEmh1::startSwitch()
     std::lock_guard<std::mutex> lock(_dataMutex);
     const uint8_t state = _blocks[B_STATUS].data[1];
     // evcc keeps seeing the state from before; an E0 then would make it
-    // release the outlet
-    _stateBeforeSwitch = (state == 0xE0 || _blocks[B_STATUS].atMs == 0) ? 0xA1 : state;
+    // release the outlet. Right after another switch the box may still pass
+    // A1 (car not seen again yet): keep what evcc saw during that switch.
+    if (!(state == 0xA1 && settling(now))) {
+      _stateBeforeSwitch = (state == 0xE0 || _blocks[B_STATUS].atMs == 0) ? 0xA1 : state;
+    }
   }
+  _settleUntilMs = 0;
   ESP_LOGI(TAG, "phase switch %up -> %up started", (unsigned)_swFrom, (unsigned)_swTo);
   _sw = Sw::Stopping;
   _stepSinceMs = now;
@@ -1086,6 +1099,9 @@ void AblEmh1::switchStep()
         const uint32_t duration = now - _swStartMs;
         _lastSwitchMs = duration;
         _lastSwitchAtMs = now;
+        // with a car the box passes A1 for about 1 s after A1A1 (measured
+        // 2026-12-11); without a car it stays in A1, nothing to hide then
+        if (_stateBeforeSwitch != 0xA1) _settleUntilMs = now + SETTLE_MS;
         _switchCount++;
         eventLog(EventType::PhaseSwitch, _swFrom, _swTo, _swSource, duration);
         ESP_LOGI(TAG, "phase switch %up -> %up done in %u ms", (unsigned)_swFrom, (unsigned)_swTo,

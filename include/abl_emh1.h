@@ -146,6 +146,10 @@
             uint32_t _swStartMs = 0, _stepSinceMs = 0, _zeroSinceMs = 0, _feedbackSinceMs = 0;
             uint32_t _mismatchSinceMs = 0;
             uint8_t _stateBeforeSwitch = 0xA1;   // shown to evcc while switching
+            // after a switch with a car: until then a passing A1 (box releasing,
+            // car not seen again yet) is shown to evcc as _stateBeforeSwitch
+            std::atomic<uint32_t> _settleUntilMs{0};
+            bool settling(uint32_t now) const { return (int32_t)(_settleUntilMs.load() - now) > 0; }
             char _faultText[64] = {};
 
             // evcc watchdog: no request for this long sets Icmax 03E8
