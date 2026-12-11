@@ -172,6 +172,19 @@ static void main_task(void *pvParameters)
     
     phaseSwitch.setSwitchDelay(config.getSwitchDelay());
 
+    // The model is read once: changing it takes effect after a restart.
+    const bool ablMode = config.getWallboxModel() == Config::WALLBOX_ABL_EMH1;
+    if (ablMode && config.getModbusEnabled()) {
+        // The ABL bus does not need the network: after a power failure the
+        // box is back with its 16 A default about 5 s after power-on and a
+        // car charges with it about 9 s later. Started after the network
+        // (5 s LAN link wait plus WiFi) the board came about 15 s late
+        // (car test 2026-12-11); evcc's bridge simply waits for the network.
+        ESP_LOGI(TAG, "modbus start (ABL bus before the network)");
+        ablEmh1.begin((uint8_t)config.getAblDeviceId(), config.getSwitchDelay());
+        s_modbus_started = true;
+    }
+
     bool eth_ok = false;
 #ifdef BOARD_DINGTIAN
     setupEthernet();
@@ -239,8 +252,6 @@ static void main_task(void *pvParameters)
 
     timeSyncStart(config.getNtpServer());
 
-    // The model is read once: changing it takes effect after a restart.
-    const bool ablMode = config.getWallboxModel() == Config::WALLBOX_ABL_EMH1;
     auto startWallbox = [&]() {
         if (ablMode) {
             // docs/abl-emh1-design.md: the Heidelberg master and its Modbus
@@ -252,7 +263,7 @@ static void main_task(void *pvParameters)
         }
     };
 
-    if (shouldStartModbusNow(config)) {
+    if (!s_modbus_started && shouldStartModbusNow(config)) {
         ESP_LOGI(TAG, "modbus start");
         startWallbox();
         s_modbus_started = true;
