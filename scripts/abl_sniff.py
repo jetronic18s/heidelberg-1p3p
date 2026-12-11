@@ -45,7 +45,9 @@ def main():
         nonlocal pending
         if pending:
             stats["unanswered"] += 1
-            unanswered[pending[1][1:7] + " reg " + pending[1][7:11]] += 1
+            # ":" + id (2) + function (2) + register (4): ":0103002E0005E8" -> "01 03 reg 002E"
+            frame = pending[1]
+            unanswered[frame[1:3] + " " + frame[3:5] + " reg " + frame[5:9]] += 1
             pending = None
 
     try:
