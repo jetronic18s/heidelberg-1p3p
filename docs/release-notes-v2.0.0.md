@@ -1,8 +1,8 @@
 # v2.0.0 – draft release notes
 
-Draft for the GitHub release text. Release only after the car test with K1
-switching (see the open points at the end); remove this paragraph and the
-open points before publishing.
+Draft for the GitHub release text. The car test with K1 is done
+(2026-12-11). Before publishing: put in the link to the evcc patch and
+remove this paragraph.
 
 Suggested tag message:
 
@@ -52,8 +52,22 @@ OTA as usual; settings, counters and the event log are kept.
   restarting, lost writes, evcc and board restarts, power loss, bridge
   flood), switching on a real box (web page, without contactor), car test
   1p directly at the box.
-- **Open before the release:** car test with K1 switching 1p ↔ 3p, by web
-  page and by evcc in PV mode.
+- ABL with K1, three-phase supply and a car (2026-12-11): 1p ↔ 3p under
+  load by evcc (about 35 s per switch, no replugging) and by web page, PV
+  control down to charging off, restart of the board while charging 3p
+  (charging stopped and box locked before K1 drops), the box's RCD tripped
+  while charging, and a power failure of box and board together (charging
+  current off 180 ms after the box answers, before the car charges).
+  Without a car: 57 switches plus restarts in 3p, contactor faults
+  (feedback wire off, K1 pressed by hand, coil supply off), 2 h soak.
+
+## Known limits (ABL)
+- After a restart of the board with a car plugged in, evcc may log "car
+  disconnected" once and start a new session.
+- After its RCD tripped the box loses its phase current measurement until
+  it is fully powered off once; evcc then sees 0 W.
+- Switching by web page only makes sense with evcc's phases fixed to 1 or
+  3; on "auto" evcc switches back.
 
 ## Update
 - OTA: web interface → *Firmware update* → `heidelberg-1p3p-v2.0.0.bin`.

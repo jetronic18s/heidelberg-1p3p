@@ -183,10 +183,11 @@ should read 0x000F back after writing Icmax and write again on a mismatch.
 Consequences: a switch must stop with 03E8 and wait for the current, not
 only for the state (B2 comes before the current is 0); E0 under load would
 break the load with the box's contactor; after E0/A1 the car resumes by
-itself. Phase currents on unused phases read 0.1 A (noise, below the 1 A
+itself. Phase currents on unused phases read 0.1 A (noise, below the 0.5 A
 threshold of the firmware).
 
-Not tested yet: 3-phase charging (phase order of the currents), contactor
-K1 switching L2/L3 with a car.
+3-phase charging and K1 switching L2/L3 with a car: tested 2026-12-11, see
+"Answered by the car test of 2026-12-11" in `docs/abl-emh1-design.md`
+(order of the currents L3/L2/L1 confirmed).
 
 Tool: `bench/abl_probe.py` (read-only by default, see `--help`).

@@ -11,7 +11,7 @@ from schematic_common import colors, canvas  # noqa: E402
 
 OUT = sys.argv[1]
 SOURCE = "heidelberg-1p3p · ABL eMH1, Variante B · erzeugt mit scripts/abl_schematic_pdf.py"
-STATUS = "Vorschlag, noch nicht aufgebaut · Stand 2026-11-23"
+STATUS = "Aufgebaut und mit Auto getestet · Stand 2026-12-11"
 
 
 # ============================================================ sheet 1

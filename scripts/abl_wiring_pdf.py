@@ -26,7 +26,7 @@ def title(c, text, sub):
 def footer(c, n):
     c.setFont("Helvetica", 7.5)
     c.setFillColor(GREY)
-    c.drawString(18 * mm, 10 * mm, "heidelberg-1p3p · docs/abl-emh1-wiring.md · Vorschlag, nicht aufgebaut, Firmware-Unterstützung für Variante B fehlt noch")
+    c.drawString(18 * mm, 10 * mm, "heidelberg-1p3p · docs/abl-emh1-wiring.md · aufgebaut und mit Auto getestet 2026-12-11")
     c.drawRightString(W - 18 * mm, 10 * mm, "Seite %d" % n)
     c.setFillColor(colors.black)
 
@@ -91,7 +91,7 @@ def para(c, x, y, lines, size=8.5, lead=11.5):
 c = canvas.Canvas(OUT, pagesize=A4)
 c.setTitle("ABL eMH1 Variante B Verdrahtung")
 title(c, "ABL eMH1 – Phasenumschaltung, Variante B: Übersicht",
-      "Wallbox und Steuerbox mit den Leitungen dazwischen · Vorschlag 2026-11-18")
+      "Wallbox und Steuerbox mit den Leitungen dazwischen · aufgebaut und getestet, Stand 2026-12-11")
 
 def enclosure(x, y, w, h, label):
     c.setStrokeColor(colors.black); c.setLineWidth(1.6); c.setDash(6, 3)
@@ -175,7 +175,7 @@ c.showPage()
 
 # ---------------------------------------------------------------- page 2: power
 title(c, "ABL eMH1 – Phasenumschaltung, Variante B: L2/L3-Schütz K1",
-      "Leistungsteil · Vorschlag 2026-11-18 · K1 in der Steuerbox schaltet L2/L3 vor dem FI der Wallbox")
+      "Leistungsteil · Stand 2026-12-11 · K1 in der Steuerbox schaltet L2/L3 vor dem FI der Wallbox")
 
 xs = {"L1": 55 * mm, "L2": 70 * mm, "L3": 85 * mm, "N": 100 * mm, "PE": 115 * mm}
 top = H - 40 * mm
@@ -254,10 +254,11 @@ ny = para(c, nx, ny, [
     "",
     "**Schaltfolge (Firmware)",
     "1. Icmax 03E8 (kein Strom erlaubt)",
-    "2. warten, bis Strom = 0 (0x002E)",
+    "2. warten, bis Strom ≤ 0,5 A (1 s lang)",
     "3. E0E0: Box gesperrt, ABL-Schütz offen",
-    "4. K1 schalten, Hilfskontakt prüfen",
-    "5. Pause",
+    "4. 1 s nach E0, Strom erneut prüfen,",
+    "   dann K1 schalten, Hilfskontakt prüfen",
+    "5. Pause (empfohlen 20 s)",
     "6. A1A1, Icmax von evcc setzen",
     "→ K1 schaltet nie unter Last.",
     "",

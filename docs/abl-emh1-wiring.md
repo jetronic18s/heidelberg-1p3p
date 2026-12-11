@@ -131,6 +131,10 @@ answers, swap A and B (this does no harm).
    L1 only).
 4. Only then with a car (1-phase first, then 3-phase).
 
+Done on the test setup on 2026-12-11 (built as in this plan): steps 1-3
+with 57 switches plus a restart in 3P, no restart of the box, no F state,
+flags 0000, no RCD trip; step 4 with a car, see `docs/abl-emh1-design.md`.
+
 Known limit (as for the Heidelberg): if the ESP32 crashes or loses its
 supply while charging on 3p, the relay drops and K1 breaks L2/L3 under
 load. Planned restarts stop charging first; K1's AC-1 rating must cover

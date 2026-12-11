@@ -174,7 +174,7 @@ Erkennt der ESP einen Sicherheitsfehler, schaltet er beide Schütze ab und geht 
 
 ## ABL eMH1 (experimentell)
 
-Statt der Heidelberg kann der ESP auch eine **ABL eMH1** (EVCC2/EVCC3-Controller, z. B. Typ 1W1121, Firmware 4.1) steuern. Getestet ist das mit einem Simulator (alle Umschalt- und Fehlerfälle), mit einer echten Box am Bus (Umschaltung über die Weboberfläche, ohne Schütz) und mit einem Auto 1-phasig direkt an der Box. Mit eingebautem Schütz K1 und Auto ist es **noch nicht getestet**.
+Statt der Heidelberg kann der ESP auch eine **ABL eMH1** (EVCC2/EVCC3-Controller, z. B. Typ 1W1121, Firmware 4.1) steuern. Getestet ist das mit einem Simulator (alle Umschalt- und Fehlerfälle), mit einer echten Box am Bus (Umschaltung über die Weboberfläche, ohne Schütz) mit einem Auto 1-phasig direkt an der Box und am 11.12.2026 mit eingebautem Schütz K1, Drehstrom und Auto: Umschalten unter Last durch evcc und über die Weboberfläche, PV-Regelung, Neustart des ESP beim Laden, Abschalten nur der Box und Stromausfall von Box und ESP zusammen.
 
 ### Aufbau (Variante B)
 
@@ -227,7 +227,7 @@ Ohne Patch steuert evcc das Laden, umschalten lässt sich nur über die Weboberf
 ### Überwachung
 
 - **evcc-Watchdog:** Kommt 60 s lang keine gültige Anfrage von evcc, setzt der ESP Icmax auf `03E8`. Sobald evcc wieder da ist, setzt es seinen Ladestrom selbst.
-- **Ladestrom:** Nach einem Stromausfall startet die Box mit ihrem Standardstrom (16 A). Der ESP vergleicht den Ladestrom der Box jede Sekunde mit dem von evcc und schreibt ihn bei einer Abweichung neu. Nach seinem eigenen Start setzt er `03E8`, bis evcc einen Strom schreibt.
+- **Ladestrom:** Nach einem Stromausfall startet die Box mit ihrem Standardstrom (16 A). Der ESP vergleicht den Ladestrom der Box jede Sekunde mit dem von evcc und schreibt ihn bei einer Abweichung neu. Nach seinem eigenen Start setzt er `03E8`, bis evcc einen Strom schreibt. Den Bus zur Box startet er dabei vor dem Netzwerk: Nach einem gemeinsamen Stromausfall stand `03E8` 180 ms nach der ersten Antwort der Box, bevor das Auto erkannt war.
 - **Neustart und OTA:** Vor einem Neustart stoppt der ESP das Laden und sperrt die Box (`E0E0`). Erst danach fällt K1 ab.
 - **Startseite:** Die Zustandszeile hat dieselbe Form wie bei der Heidelberg, z. B. `3P Delay (delayed for 17340ms)` mit der Restzeit der Umschaltpause, `1P Fault [0xE201]`, dazu `[wallbox not responding]` und `[evcc timeout]`.
 - **Statusseite:** Sie zeigt Zustand, Phasenströme, Icmax und eine Ladeleistung. Die Ladeleistung ist geschätzt, Phasenströme mal 230 V, weil die eMH1 keine Spannung misst. Einen Energiezähler hat die eMH1 nicht.
@@ -248,6 +248,9 @@ Im Fehlerzustand setzt der ESP Icmax auf `03E8` und sperrt die Box mit `E0E0`, s
 
 - Stürzt der ESP ab oder verliert er beim 3-phasigen Laden seine Versorgung, fällt das Relais ab, und K1 trennt L2 und L3 unter Last. Das ist bei der Heidelberg genauso. K1 muss deshalb für das Abschalten des Ladestroms ausgelegt sein (AC-1). Geplante Neustarts stoppen das Laden vorher.
 - Nach einem Start des ESP ist K1 aus (1-phasig). evcc schaltet danach bei Bedarf wieder um.
+- Nach einem Neustart des ESP (auch OTA oder Stromausfall) mit angestecktem Auto meldet evcc eventuell einmal „car disconnected“, setzt den Lademodus auf den Standard zurück und beginnt eine neue Ladesitzung.
+- Nach dem Auslösen des FI in der Wallbox verliert die Box ihre Phasenstrommessung (Zustand C3, Ströme „n/a“), bis sie einmal ganz stromlos war. evcc sieht in der Zeit 0 W, obwohl das Auto lädt.
+- Umschalten über die Weboberfläche ist nur sinnvoll, wenn evcc die Phasen fest auf 1 oder 3 stellt. Steht evcc auf „Auto“, schaltet es gleich wieder zurück.
 
 Messwerte und Registerbeschreibung: [docs/abl-emh1.md](docs/abl-emh1.md). Entwurf und Ablauf im Detail: [docs/abl-emh1-design.md](docs/abl-emh1-design.md).
 

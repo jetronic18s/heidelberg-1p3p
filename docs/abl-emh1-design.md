@@ -1,6 +1,7 @@
 # ABL eMH1 support: design
 
-Status: proposal (2026-11-18). Measurements and evcc driver details are in
+Status: implemented and tested up to the car test with K1 (proposal
+2026-11-18, car test 2026-12-11). Measurements and evcc driver details are in
 `docs/abl-emh1.md`. Goal: the ESP32 phase switch works with an ABL eMH1 as a
 second wallbox type, evcc users keep evcc's stock `abl` driver (plus a small
 patch for phase switching, like for the Heidelberg), and the Heidelberg path
@@ -124,7 +125,7 @@ wallbox-specific actions differ:
 | State | Heidelberg today | eMH1 |
 |---|---|---|
 | SwitchPhases → WaitingForZero | write max current 0 | write Icmax `03E8` (evcc's own "disable"), remember evcc's last Icmax |
-| WaitingForZero → ConfirmedZero | L1–3 current 0 | 0x002E: state not C2/C3/C4 and all currents < 1 A (order L3/L2/L1, `03E8`/`0001` = 0). Box without meter (0x0001 bit 5 = 0): state leaves C, then a fixed wait |
+| WaitingForZero → ConfirmedZero | L1–3 current 0 | 0x002E: state not C2/C3/C4 and all currents ≤ 0.5 A for 1 s (order L3/L2/L1, confirmed with a car). `03E8` on all phases means no measurement, not 0 A: then, as for a box without meter (0x0001 bit 5 = 0), a fixed wait of 5 s after the last C state |
 | ConfirmedZero → WaitingForOff | lock via remote lock | write state `E0E0` (outlet disabled) as second barrier; the ABL contactor is open |
 | WaitingForOff → ConfirmedOff | both contactors off, feedback | B: nothing to switch off (box stays on); A: both off |
 | ConfirmedOff → SwitchedOn | contactor for the new phase count on | B: L2/L3 contactor on (3p) or off (1p), check its feedback; A: as today, then wait for the box to answer after its reboot |
@@ -136,6 +137,11 @@ before the switch** (C2 or B2, never E0), because evcc's `Status()` writes
 `A1A1` when it sees E0 and would release the outlet in the middle of the
 switch. evcc's writes to 0x0014 are held and applied at the end, like
 `_currentWrittenDuringSwitch`; writes to 0x0005 are dropped while switching.
+After the release the box passes A1 before the car is seen again (B1/B2);
+for 10 s after a switch that started in B or C the ESP32 still shows the
+state before the switch instead of that A1, otherwise evcc logs "car
+disconnected", resets the mode and starts a new session (car test
+2026-12-11).
 
 Restart (`Restarting`): write Icmax `03E8` and `E0E0` before the restart.
 After boot the ESP32 writes `03E8` and keeps it until evcc writes a current;
@@ -143,6 +149,9 @@ it does not write `A1A1` itself. The box stays in E0 until evcc's `Status()`
 sees E0 and releases it with `A1A1` (seen with the real box and K1,
 2026-12-11). Without evcc the box stays locked, which changes nothing since
 Icmax is off anyway.
+In ABL mode the bus starts right after the GPIO setup, before the network
+(LAN link wait, WiFi): after a power failure of box and ESP32 together the
+ESP32 must take over before the box's 16 A default reaches the car.
 
 ## 4. Phases for evcc: virtual register 0x0036
 
@@ -221,6 +230,8 @@ simulator (or a car on the real box).
 
 ## 8. Plan (small commits, risky parts first)
 
+All steps done (step 7: car test with K1 on 2026-12-11).
+
 1. `abl_bus`: ASCII master + wallbox type config + polling + status page
    (read-only). Test against the real box on the table.
 2. ASCII bridge on 502 in ABL mode, forwarding + cache. Test: bench evcc with
@@ -252,17 +263,13 @@ Answered by the car test of 2026-11-18 (`docs/abl-emh1.md`):
   charges with it at once: the board restores Icmax within 1 s of the box's
   return and sets 03E8 after its own boot until evcc sets a current.
 
-Still open:
-
-- 3-phase charging: order of the currents in 0x002E (L3, L2, L1 according to
-  other projects), evcc's phase detection with 3 currents.
-- How the car reacts to E0 → A1 combined with a phase change (only tested
-  without a phase change).
-
 Answered 2026-12-11 (K1 in the control box, three-phase supply, no car):
 the eMH1 accepts L2/L3 coming and going while powered. 57 switches plus a
 restart in 3P, the box always back in A1 with system flags 0000, no F
 state, no bus error.
+
+Still open:
+
 - The box's own contactor has an auxiliary contact (NC: open while the
   contactor is on), but the box's controller uses it already (checked
   2026-11-19), so it must not be shared. Only a second auxiliary contact
@@ -275,7 +282,10 @@ Answered by the car test of 2026-12-11 (K1, three-phase, car charging):
 
 - Switch under load via evcc: 1P to 3P in 33 s, 3P to 1P in 35 s
   (current 0 about 2 s after 03E8, E0, K1 1 s later, 20 s delay, `A1A1`,
-  current again about 8 s later), no replugging. A 1P charge flows on L1.
+  current again about 8 s later), no replugging: the car takes E0 → A1
+  with a phase change like without one. A 1P charge flows on L1, the
+  third current in 0x002E (order L3/L2/L1 confirmed); evcc detects 1p
+  and 3p from the currents.
 - Board restart while charging 3 x 6 A: 03E8, current 0.3 A after 1.8 s,
   E0, then the restart drops K1 without current. Back in 1P, evcc
   released the box and later switched back to 3P.
