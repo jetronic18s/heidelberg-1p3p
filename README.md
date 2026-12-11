@@ -196,9 +196,9 @@ Die Umschaltpause (*Phase switch delay*) gilt für beide Modelle; empfohlen sind
 ### Ablauf beim Umschalten
 
 1. Icmax `03E8`: Die Box nimmt den Ladestrom weg.
-2. Warten, bis der Strom auf allen Phasen höchstens 0,5 A beträgt, dann noch 1 s. Bei einer Box ohne Phasenstrommessung wartet der ESP 5 s nach dem letzten Ladezustand.
-3. `E0E0`: Die Box öffnet ihr eigenes Schütz und sperrt die Steckdose.
-4. K1 schalten und die Rückmeldung abwarten.
+2. Warten, bis der Strom auf allen Phasen höchstens 0,5 A beträgt und das 1 s lang bleibt. Bei einer Box ohne Phasenstrommessung wartet der ESP 5 s nach dem letzten Ladezustand. Fließt nach 30 s noch Strom: Fehler `0xE201`, K1 bleibt, wie er ist.
+3. `E0E0`: Die Box öffnet ihr eigenes Schütz und sperrt die Steckdose. Der ESP wartet, bis die Box E0 meldet; kommt E0 nicht innerhalb von 10 s: Fehler `0xE202`, K1 bleibt, wie er ist.
+4. Nach E0 noch 1 s warten, damit das Schütz der Box sicher offen ist, und erneut prüfen, dass kein Strom fließt. Erst dann K1 schalten und die Rückmeldung abwarten (`0xE203`, wenn sie nach 5 s nicht passt).
 5. Umschaltpause abwarten.
 6. `A1A1`: Die Box gibt die Steckdose frei, das Auto lädt ohne Abstecken weiter (gemessen nach etwa 9 s).
 7. Der ESP setzt den Ladestrom, den evcc zuletzt geschrieben hat.
