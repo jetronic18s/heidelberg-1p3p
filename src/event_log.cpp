@@ -179,6 +179,12 @@ static const char *faultText(uint32_t code)
     case 0xE103: return "invalid contactor feedback while running";
     case 0xE104: return "wallbox not responding after power-on";
     case 0xE105: return "contactor feedback still on after switching off";
+    // ABL eMH1 (abl_emh1.cpp); the log keeps only the code, so E204/E205 cover both cases
+    case 0xE201: return "current did not drop to 0 before the switch";
+    case 0xE202: return "outlet did not go to E0 before the switch";
+    case 0xE203: return "no contactor feedback after switching";
+    case 0xE204: return "contactor K1 feedback does not match (dropped out or on while off)";
+    case 0xE205: return "wallbox not answering while switching";
     default: return "unknown";
   }
 }
