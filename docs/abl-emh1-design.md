@@ -256,10 +256,13 @@ Still open:
 
 - 3-phase charging: order of the currents in 0x002E (L3, L2, L1 according to
   other projects), evcc's phase detection with 3 currents.
-- K1 in the control box with a car: does the eMH1 accept L2/L3 coming and
-  going while powered (no F state)? Without a car first.
 - How the car reacts to E0 → A1 combined with a phase change (only tested
   without a phase change).
+
+Answered 2026-12-11 (K1 in the control box, three-phase supply, no car):
+the eMH1 accepts L2/L3 coming and going while powered. 57 switches plus a
+restart in 3P, the box always back in A1 with system flags 0000, no F
+state, no bus error.
 - The box's own contactor has an auxiliary contact (NC: open while the
   contactor is on), but the box's controller uses it already (checked
   2026-11-19), so it must not be shared. Only a second auxiliary contact
@@ -267,3 +270,34 @@ Still open:
   ESP32 on I1 that the box's contactor is really open before K1 switches.
   Until then the ESP32 relies on the E0 state the box reports plus zero
   current.
+
+Answered by the car test of 2026-12-11 (K1, three-phase, car charging):
+
+- Switch under load via evcc: 1P to 3P in 33 s, 3P to 1P in 35 s
+  (current 0 about 2 s after 03E8, E0, K1 1 s later, 20 s delay, `A1A1`,
+  current again about 8 s later), no replugging. A 1P charge flows on L1.
+- Board restart while charging 3 x 6 A: 03E8, current 0.3 A after 1.8 s,
+  E0, then the restart drops K1 without current. Back in 1P, evcc
+  released the box and later switched back to 3P.
+- Only the box off (its RCD tripped while charging): the box first reports
+  F11 "unintended opened contact" and answers on for about 10 s, then goes
+  silent. When it is back (16 A, A1) the ESP32 writes evcc's 6 A 65 ms
+  after the first answer, before the car is seen (B1 1.6 s later).
+  After the RCD trip the box lost its phase current meter: state C3,
+  system flags 0040, currents 03E8, while the car drew 4 kW, so evcc saw
+  0 W. Only a full power cycle of the box brought the meter back. Since
+  then currents 03E8 on all phases count as "no measurement", not 0 A
+  (the fixed wait after the last C state applies before E0).
+- Box and ESP32 off together (supply off for 30 s): with the bus started
+  after the network (5 s LAN link wait plus WiFi) the ESP32 came about 17 s
+  after the box, and the car charged with 9.9 A on the box's 16 A default
+  before 03E8. Since then the ABL bus starts right after the GPIO setup,
+  before the network: the ESP32 polls before the box is back, and wrote
+  03E8 180 ms after the box's first answer, before the car was seen; no
+  current flowed.
+
+Known limit: after a restart of the ESP32 (reboot, OTA, power failure) with
+a car plugged in, evcc may log "car disconnected" once (the box passes E0 →
+A1 and the ESP32 does not know a car was there); evcc then resets the
+mode to its default and starts a new session. Persisting "car present"
+like the register cache could hide it; not done.
