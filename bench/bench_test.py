@@ -783,7 +783,13 @@ def test_power_loss_charging(b):
     b.wait(lambda: b.charging(), 240, "evcc charging again")
     # Without the RTC cache the board boots on 1p while evcc expected 3p:
     # evcc warns once and takes over the phases.
-    b.check_log(allowed=ALLOWED_ON_POWER_LOSS + [r"phases mismatch"])
+    # The wallbox answers about 5 s after the board. In between evcc's
+    # status reads fail and it keeps status C from before the power loss;
+    # when the first good read is the current (0 A) and not the status,
+    # evcc warns "disabled but charging" once. Only evcc state: the
+    # wallbox reports B and 0 A from its power-on.
+    b.check_log(allowed=ALLOWED_ON_POWER_LOSS + [r"phases mismatch",
+                                                 r"charger logic error: disabled but charging"])
 
 
 def test_power_loss_no_car(b):
