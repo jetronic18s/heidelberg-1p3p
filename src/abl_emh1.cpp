@@ -639,6 +639,9 @@ std::string AblEmh1::handleLine(const char *line, size_t length, bool &valid)
     // while switching, in a fault or before a restart the box's real state
     // (E0, 03E8) must not reach evcc: no answer without a fresh cache
     if (_sw != Sw::Running) return "";
+    // in the settle window after a switch a stale cache must not let the
+    // box's passing A1 through: no answer for the state registers
+    if (settling(nowMs()) && (reg == 0x0004 || reg == 0x002E || reg == 0x0033 || reg == 0x0015)) return "";
     // other registers go to the box, but at most one read per
     // FORWARD_INTERVAL_MS for all clients together: the bus belongs to the
     // status polling first
@@ -1014,6 +1017,7 @@ void AblEmh1::switchStep()
   }
   switch (sw) {
     case Sw::Running: {
+      if (_settleUntilMs != 0 && !settling(now)) _settleUntilMs = 0;
       const bool expected = _phases == 3;
       if (feedbackOn() != expected) {
         if (_mismatchSinceMs == 0) _mismatchSinceMs = now;
@@ -1059,6 +1063,10 @@ void AblEmh1::switchStep()
           _sw = Sw::Switching;
           _stepSinceMs = now;
           _feedbackSinceMs = 0;
+        } else if (now - _stepSinceMs > LOCK_TIMEOUT_MS) {
+          // E0 shown, but the current (or a fresh status) never confirmed
+          // 0: a fault rather than waiting for ever without one
+          enterFault(0xE201, "current did not drop to 0 before the switch");
         }
       } else if (now - _stepSinceMs > LOCK_TIMEOUT_MS) {
         enterFault(0xE202, "outlet did not go to E0 before the switch");
@@ -1099,7 +1107,11 @@ void AblEmh1::switchStep()
       }
       return;
     case Sw::Releasing: {
-      const uint16_t icmax = _evccIcmaxKnown ? _evccIcmax.load() : 0x03E8;
+      // the watchdog does not run while switching: if evcc fell silent
+      // during the switch, do not bring its old current back
+      const uint32_t lastRequest = _lastRequestMs;
+      const bool evccSilent = now - (lastRequest != 0 ? lastRequest : _bootMs) > _evccTimeoutMs;
+      const uint16_t icmax = _evccIcmaxKnown && !evccSilent ? _evccIcmax.load() : 0x03E8;
       if (writeReg(0x0014, icmax)) {
         poll(B_LIMITS);
         poll(B_STATUS);
@@ -1108,7 +1120,7 @@ void AblEmh1::switchStep()
         _lastSwitchAtMs = now;
         // with a car the box passes A1 for about 1 s after A1A1 (measured
         // 2026-12-11); without a car it stays in A1, nothing to hide then
-        if (_stateBeforeSwitch != 0xA1) _settleUntilMs = now + SETTLE_MS;
+        if (_stateBeforeSwitch != 0xA1) _settleUntilMs = (now + SETTLE_MS) | 1;  // never 0
         _switchCount++;
         eventLog(EventType::PhaseSwitch, _swFrom, _swTo, _swSource, duration);
         ESP_LOGI(TAG, "phase switch %up -> %up done in %u ms", (unsigned)_swFrom, (unsigned)_swTo,

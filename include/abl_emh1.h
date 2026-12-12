@@ -149,7 +149,14 @@
             // after a switch with a car: until then a passing A1 (box releasing,
             // car not seen again yet) is shown to evcc as _stateBeforeSwitch
             std::atomic<uint32_t> _settleUntilMs{0};
-            bool settling(uint32_t now) const { return (int32_t)(_settleUntilMs.load() - now) > 0; }
+            // 0 = no settle window; the task sets it back to 0 once it has
+            // passed, so the signed compare never meets an old value again
+            // (it would turn true after 2^31 ms, about 24.8 days)
+            bool settling(uint32_t now) const
+            {
+              const uint32_t until = _settleUntilMs.load();
+              return until != 0 && (int32_t)(until - now) > 0;
+            }
             char _faultText[64] = {};
 
             // evcc watchdog: no request for this long sets Icmax 03E8
