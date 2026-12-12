@@ -159,6 +159,19 @@ class Bench:
                          stdout=open(os.path.join(BENCH_DIR, "abl", "evcc.log"), "a"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
         self.wait(lambda: self.lp() is not None, 60, "evcc running")
+        # the state answers before the loadpoint API: a POST right after the
+        # start got HTTP 404 (2026-12-12), so wait until one is accepted
+        self.wait(self.evcc_api_ready, 30, "evcc loadpoint API ready")
+
+    def evcc_api_ready(self):
+        mode = (self.lp() or {}).get("mode")
+        if not mode:
+            return False
+        try:
+            self.evcc_post(f"mode/{mode}")
+            return True
+        except (TestFailure, OSError):
+            return False
 
     def wait(self, condition, timeout, description):
         deadline = time.monotonic() + timeout
