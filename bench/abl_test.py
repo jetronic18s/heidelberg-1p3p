@@ -5,7 +5,7 @@ Setup (see docs/abl-emh1-design.md): the bench board runs in ABL eMH1 mode,
 RS485 goes to the USB adapter with scripts/abl_sim.py (topology B, with
 --esp-url so it follows K1), and an evcc with the abl patch talks to the
 board with 'modbus: rs485tcpip' (../evcc_testbench/abl/evcc.yaml, binary
-evcc-abl-0.319.0, own database). Wiring of the board as for bench_test.py:
+evcc-abl-0.321.0, own database). Wiring of the board as for bench_test.py:
 relay 2 COM to GND, NC to input 2 (the relay plays K1, its NC contact the
 auxiliary contact).
 
@@ -154,7 +154,7 @@ class Bench:
         self.wait(lambda: not self.evcc_pids(), 20, "evcc stopped")
 
     def evcc_start(self):
-        subprocess.Popen(["./evcc-abl-0.319.0", "--config", "abl/evcc.yaml", "--database", "abl/evcc.db",
+        subprocess.Popen(["./evcc-abl-0.321.0", "--config", "abl/evcc.yaml", "--database", "abl/evcc.db",
                           "--disable-auth", "--disable-onboarding"], cwd=BENCH_DIR,
                          stdout=open(os.path.join(BENCH_DIR, "abl", "evcc.log"), "a"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
