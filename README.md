@@ -9,7 +9,7 @@
 > - **Experimentell:** Unterstützung für die **ABL eMH1** (siehe [ABL eMH1](#abl-emh1-experimentell))
 > - Unterstützt wird nur das **Dingtian DT-R002** (ESP32 mit Relais, RS485 und LAN); die Firmware wird nur für dieses Board gebaut und getestet
 >
-> Für die Phasenumschaltung braucht evcc weiterhin einen Patch, in das offizielle evcc wird er voraussichtlich nicht übernommen: [modifizierte evcc Version](https://github.com/jetronic18s/evcc/tree/heidelberg-1p3p-0.318.1), Branch `heidelberg-1p3p-0.318.1`. Das ist evcc 0.318.1 mit dem Patch von [zivillian](https://github.com/zivillian/evcc) und zusätzlich dem Auslesen der Phasen vom ESP32 ([PR an zivillian](https://github.com/zivillian/evcc/pull/1)).
+> Für die Phasenumschaltung braucht evcc weiterhin einen Patch, in das offizielle evcc wird er voraussichtlich nicht übernommen: [modifizierte evcc Version](https://github.com/jetronic18s/evcc/tree/1p3p-0.321.0), Branch `1p3p-0.321.0` (Heidelberg und ABL eMH1). Das ist evcc 0.321.0 mit dem Patch von [zivillian](https://github.com/zivillian/evcc) und zusätzlich dem Auslesen der Phasen vom ESP32 ([PR an zivillian](https://github.com/zivillian/evcc/pull/1)).
 
 ## Warum?
 
@@ -222,7 +222,7 @@ chargers:
     id: 1
 ```
 
-Ohne Patch steuert evcc das Laden, umschalten lässt sich nur über die Weboberfläche des ESP. Für die automatische Umschaltung durch evcc braucht der Treiber einen kleinen Patch, der das Register `0x0036` liest und schreibt. Der Patch ist noch nicht veröffentlicht.
+Ohne Patch steuert evcc das Laden, umschalten lässt sich nur über die Weboberfläche des ESP. Für die automatische Umschaltung durch evcc braucht der Treiber einen kleinen Patch, der das Register `0x0036` liest und schreibt. Der Patch steckt im selben Branch wie der für die Heidelberg: [`1p3p-0.321.0`](https://github.com/jetronic18s/evcc/tree/1p3p-0.321.0).
 
 ### Überwachung
 
